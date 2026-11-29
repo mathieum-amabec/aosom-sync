@@ -2,6 +2,19 @@
 
 All notable changes to Aosom Sync will be documented in this file.
 
+## [0.5.107.76] - 2026-11-29
+
+### Added
+
+- **Pinterest RSS auto-publishing — free Pins without the Pinterest API app** (still waiting for Pinterest's approval).
+  `GET /api/feeds/pinterest-rss/{theme}` serves one RSS feed per board: `liquidation` (≥ 20 % under the crossed
+  price), `maison` (salon/chambre/cuisine/déco), `rangement`, `enfants`, `animaux` — 5 = Pinterest's auto-publish limit.
+  Each feed shows a moving daily window of 8 products (one per product, in stock, lifestyle photo first), so Pinterest
+  creates ~40 new Pins/day (cap 200) and covers every product over the weeks. Pins never state a price (a Pin outlives
+  it) and drop the variant suffix from the title; links carry `utm_source=pinterest&utm_medium=organic&utm_campaign=rss-<theme>`.
+  Christmas items are pinned Oct 1 → Dec 15 only, Halloween never. Each fetch is logged in `feed_syncs`
+  (`pinterest_rss_<theme>`). Setup (Pinterest side, once): Settings → Bulk create Pins → Auto-publish → one feed URL per board.
+
 ## [0.5.107.75] - 2026-11-28
 
 ### Fixed
