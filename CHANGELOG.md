@@ -2,6 +2,17 @@
 
 All notable changes to Aosom Sync will be documented in this file.
 
+## [0.5.107.77] - 2026-11-29
+
+### Added
+
+- **`<g:material>` in the Google and Bing feeds**, from the supplier's own declared material (Turso `products.material`),
+  translated by a dictionary in `src/lib/feeds/material.ts` (French feeds in French, EN feed in English). All-or-nothing
+  per product: one unknown part ⇒ no material (an omitted attribute beats a half-translated claim); max 3 materials.
+  Coverage measured on live data: 5,834 of 6,125 SKUs (95 %). Before, no item carried a material and Merchant Center
+  flagged « missing details » (423 kitchen cabinets). A Shopify material metafield, if ever defined, still wins.
+  A Turso failure leaves the feed without material instead of failing it.
+
 ## [0.5.107.76] - 2026-11-29
 
 ### Added
