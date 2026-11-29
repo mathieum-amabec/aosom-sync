@@ -5417,6 +5417,18 @@ export interface CachedImageVerdict {
 }
 
 /** Look up cached verdicts for a batch of photo stems. Missing stems are simply absent. */
+/** SKU → supplier-declared material (Aosom feed `material`), for the rich ad feeds. */
+export async function getSupplierMaterials(): Promise<Map<string, string>> {
+  const db = await ensureSchema();
+  const result = await db.execute("SELECT sku, material FROM products WHERE material IS NOT NULL AND material <> ''");
+  const out = new Map<string, string>();
+  for (const r of result.rows) {
+    const o = rowToObj(r);
+    out.set(String(o.sku), String(o.material));
+  }
+  return out;
+}
+
 export async function getCachedImageVerdicts(stems: string[]): Promise<Map<string, CachedImageVerdict>> {
   const out = new Map<string, CachedImageVerdict>();
   const unique = [...new Set(stems.filter(Boolean))];

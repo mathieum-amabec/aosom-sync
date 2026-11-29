@@ -8,7 +8,8 @@ import { FIT_DIMS_KEY, FIT_DIMS_NAMESPACE, type FitDims } from "../fit-dims";
 import { parseSku } from "../variant-merger";
 import { isSpecImageUrl } from "../selectors/shopify-product";
 import { imageUrlStem } from "../image-compliance-audit";
-import { getCachedImageStyles, getCachedImageVerdicts, getSetting } from "../database";
+import { getCachedImageStyles, getCachedImageVerdicts, getSetting, getSupplierMaterials } from "../database";
+import { feedMaterial } from "./material";
 import type { AdImageStyle } from "../image-style";
 import { isInternalProduct } from "../internal-product";
 import { outOfSeasonRule, seasonalRules, seasonalRulesFromSetting, SEASONAL_WINDOWS_KEY, type SeasonalRule } from "../sold-out-hide";
@@ -167,6 +168,10 @@ const SIZE_OPTION = /^(taille|size|dimension|dimensions)$/i;
 // description prose was tried and removed: the value read fine most of the time, but it was
 // inferred rather than declared, and a feed attribute that guesses is worse than one that is
 // absent — Google treats `material` as a factual product claim.
+//
+// Since 2026-11-29 the rich feeds (Google, Bing) fall back to the SUPPLIER's declared
+// material (Turso `products.material`, translated by `material.ts`, all-or-nothing per
+// product) when no metafield is set — declared data, not inference. See overlaySupplierMaterial.
 //
 // Recognised metafield keys, in priority order. None of these exist on the store today
 // (verified against metafieldDefinitions for PRODUCT and PRODUCTVARIANT on 2026-08-06), so
@@ -828,11 +833,29 @@ export async function getFeedItems(opts: { english?: boolean; rich?: boolean; li
       if (bodyEn) p.bodyEn = bodyEn;
     }
     const { nonCompliant, verified } = await fetchImageVerdictStems(products, { strict: opts.lifestyle });
-    return shopifyToFeedItems(products, { preferEnglishTitle: true, nonCompliantStems: nonCompliant, verifiedStems: verified, optionValueEn, rich: opts.rich, imageStyles, seasonRules });
+    const items = shopifyToFeedItems(products, { preferEnglishTitle: true, nonCompliantStems: nonCompliant, verifiedStems: verified, optionValueEn, rich: opts.rich, imageStyles, seasonRules });
+    return opts.rich ? overlaySupplierMaterial(items, "en") : items;
   }
 
   const { nonCompliant, verified } = await fetchImageVerdictStems(products, { strict: opts.lifestyle });
-  return shopifyToFeedItems(products, { nonCompliantStems: nonCompliant, verifiedStems: verified, rich: opts.rich, imageStyles, seasonRules });
+  const items = shopifyToFeedItems(products, { nonCompliantStems: nonCompliant, verifiedStems: verified, rich: opts.rich, imageStyles, seasonRules });
+  return opts.rich ? overlaySupplierMaterial(items, "fr") : items;
+}
+
+/** Rich feeds (Google, Bing): fill <g:material> from the supplier's declared material
+ *  (Turso `products.material`) when no metafield set one. A DB hiccup leaves the feed as is. */
+async function overlaySupplierMaterial(items: FeedItem[], lang: "fr" | "en"): Promise<FeedItem[]> {
+  try {
+    const materials = await getSupplierMaterials();
+    for (const it of items) {
+      if (it.material) continue;
+      const m = feedMaterial(materials.get(it.id), lang);
+      if (m) it.material = m;
+    }
+  } catch (err) {
+    console.warn("[FEED] supplier material lookup failed (non-fatal, material omitted):", err);
+  }
+  return items;
 }
 
 /** Below this share of classified photos the style cache is not trusted (fresh deploy, or the
