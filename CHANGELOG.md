@@ -2,6 +2,16 @@
 
 All notable changes to Aosom Sync will be documented in this file.
 
+## [0.5.107.78] - 2026-11-29
+
+### Added
+
+- **`GET /api/cron/gsc-add-site`** (operator-triggered, Bearer CRON_SECRET, not scheduled): adds furnishdirect.ca to
+  Google Search Console under the app's service account, with no one's Google login. `?step=token` gets the META
+  verification tag (it goes in the theme <head>, only on that host), `?step=verify` verifies the site, adds it to Search
+  Console and submits its sitemap (`owner=<email>` also makes a Google account a verified owner), `?step=status`
+  lists the service account's sites. `gsc-client` gains `getScopedAccessToken`; the daily import keeps its read-only token.
+
 ## [0.5.107.77] - 2026-11-29
 
 ### Added

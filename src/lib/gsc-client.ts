@@ -48,9 +48,9 @@ export function readGscConfig(env: Record<string, string | undefined> = process.
 const b64url = (b: Buffer | string) => Buffer.from(b).toString("base64").replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
 
 /** RS256-signed JWT assertion for the service-account token exchange. */
-export function buildJwtAssertion(cfg: Pick<GscConfig, "clientEmail" | "privateKey">, nowSec = Math.floor(Date.now() / 1000)): string {
+export function buildJwtAssertion(cfg: Pick<GscConfig, "clientEmail" | "privateKey">, nowSec = Math.floor(Date.now() / 1000), scope: string = SCOPE): string {
   const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const claim = b64url(JSON.stringify({ iss: cfg.clientEmail, scope: SCOPE, aud: TOKEN_URL, iat: nowSec, exp: nowSec + 3600 }));
+  const claim = b64url(JSON.stringify({ iss: cfg.clientEmail, scope, aud: TOKEN_URL, iat: nowSec, exp: nowSec + 3600 }));
   const signer = createSign("RSA-SHA256");
   signer.update(`${header}.${claim}`);
   return `${header}.${claim}.${b64url(signer.sign(cfg.privateKey))}`;
@@ -70,6 +70,20 @@ export async function getAccessToken(cfg: GscConfig, fetchImpl: FetchLike = fetc
   const json = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string; error_description?: string };
   if (!res.ok || !json.access_token) throw new Error(`Google token exchange failed: ${res.status} ${json.error ?? ""} ${json.error_description ?? ""}`.trim());
   cached = { token: json.access_token, exp: now + (json.expires_in ?? 3600), email: cfg.clientEmail };
+  return json.access_token;
+}
+
+/** Uncached token for another scope (site verification, Search Console write). Used only by the one-off
+ *  `/api/cron/gsc-add-site` route; the daily import keeps the read-only, cached token above. */
+export async function getScopedAccessToken(cfg: Pick<GscConfig, "clientEmail" | "privateKey">, scope: string, fetchImpl: FetchLike = fetch): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const res = await fetchImpl(TOKEN_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: buildJwtAssertion(cfg, now, scope) }),
+  });
+  const json = (await res.json().catch(() => ({}))) as { access_token?: string; error?: string; error_description?: string };
+  if (!res.ok || !json.access_token) throw new Error(`Google token exchange failed: ${res.status} ${json.error ?? ""} ${json.error_description ?? ""}`.trim());
   return json.access_token;
 }
 
