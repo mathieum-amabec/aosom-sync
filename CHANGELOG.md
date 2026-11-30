@@ -2,6 +2,20 @@
 
 All notable changes to Aosom Sync will be documented in this file.
 
+## [0.5.107.79] - 2026-11-30
+
+### Added
+
+- **Daily es + pa translation upkeep** (`GET /api/cron/locale-translate`, 12:40 UTC, `?apply=1` in the schedule, dry-run
+  otherwise): imports and FR edits never registered Spanish/Punjabi translations, so /es and /pa on furnishdirect.ca fell
+  behind (336 live products with no es/pa title on 2026-11-30). Fills every missing or outdated es/pa field of articles,
+  pages, collections and active products updated in the last 3 days (Gemini strong tier, capped 160 strings per locale
+  per run, a value whose HTML changed or that names a supplier is never registered), and writes the product Q&A
+  `custom.faq_es` / `custom.faq_pa` from `custom.faq_en` (25 products per run). The live theme already shows them.
+- **`GET /api/cron/bing-add-site`** (operator-triggered, Bearer CRON_SECRET): adds furnishdirect.ca to Bing Webmaster
+  (`step=add` returns the msvalidate.01 meta tag, `step=verify`, `step=status`), so the daily bing-submit pass stops
+  failing with NotAuthorized for that domain.
+
 ## [0.5.107.78] - 2026-11-29
 
 ### Added
