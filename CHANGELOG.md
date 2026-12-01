@@ -2,6 +2,15 @@
 
 All notable changes to Aosom Sync will be documented in this file.
 
+## [0.5.107.84] - 2026-12-01
+
+### Changed
+
+- **Weekly deals skip summer products in winter** (`deal-tags.ts` `isOffSeasonForWeek`): from Nov 1 to the end of February
+  (Toronto date) the `aubaine-semaine` pick leaves out patio, garden, shade, camping, outdoor play, lawn games and bikes
+  (first live pick included raised garden beds); sheds, outdoor storage, fire pits, car shelters, snow/ice gear and
+  heaters stay eligible.
+
 ## [0.5.107.83] - 2026-12-01
 
 ### Changed

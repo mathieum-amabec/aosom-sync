@@ -141,11 +141,26 @@ export function weekScore(p: DealProduct): number | null {
 
 /** Category used for the per-category cap: the first TWO levels ("Home Furnishings > Bedroom Furniture"); the top level
  * alone has only ~7 values, which would cap the weekly pick near 35. */
+/**
+ * Winter rule for the weekly pick (Mat, 2026-12-01: raised garden beds were picked in December). From Nov 1 to the end
+ * of February (Toronto date), summer products are not picked: patio, garden, shade, camping, outdoor play, lawn games,
+ * bikes. Kept, as for the winter Meta catalogue set (2026-11-08): sheds and outdoor storage, fire pits, car shelters,
+ * snow and ice gear, heaters.
+ */
+const SUMMER_TYPE = /^(patio & garden|toys & games > kids outdoor play|sports & recreation > (lawn games|bikes & scooters|water sports|camping))/i;
+const WINTER_OK_TYPE = /sheds?|outdoor storage|deck box|fire pits?|car shelters?|snow|ice fishing|heaters?|chicken coops?/i;
+export function isOffSeasonForWeek(productType: string, now: Date): boolean {
+  const md = Number(new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto", month: "2-digit", day: "2-digit" }).format(now).replace(/\D/g, ""));
+  const winter = md >= 1101 || md < 301;
+  return winter && SUMMER_TYPE.test(productType.trim()) && !WINTER_OK_TYPE.test(productType);
+}
+
 const topCategory = (t: string): string => t.split(">").slice(0, 2).map((x) => x.trim().toLowerCase()).join(" > ") || "other";
 
 /** The week's pick: deepest discounts first, at most `maxPerCategory` per sub-category, none from `previous`. */
-export function selectWeek(products: DealProduct[], previous: ReadonlySet<string>, size = WEEK_SIZE, maxPerCategory = WEEK_MAX_PER_CATEGORY): string[] {
+export function selectWeek(products: DealProduct[], previous: ReadonlySet<string>, size = WEEK_SIZE, maxPerCategory = WEEK_MAX_PER_CATEGORY, now?: Date): string[] {
   const ranked = products
+    .filter((p) => !now || !isOffSeasonForWeek(p.productType, now))
     .map((p) => ({ p, s: weekScore(p) }))
     .filter((x): x is { p: DealProduct; s: number } => x.s !== null && !previous.has(x.p.id))
     .sort((a, b) => b.s - a.s || a.p.id.localeCompare(b.p.id));
@@ -188,7 +203,7 @@ export function resolveWeek(stored: WeekSelection | null, products: DealProduct[
   const key = weekKey(now);
   if (stored && stored.key === key) return { selection: stored, fresh: false };
   const previous = new Set(stored?.ids ?? []);
-  return { selection: { key, ids: selectWeek(products, previous), previousIds: [...previous] }, fresh: true };
+  return { selection: { key, ids: selectWeek(products, previous, WEEK_SIZE, WEEK_MAX_PER_CATEGORY, now), previousIds: [...previous] }, fresh: true };
 }
 
 export interface TagChange {
