@@ -2,6 +2,13 @@
 
 All notable changes to Aosom Sync will be documented in this file.
 
+## [0.5.107.82] - 2026-12-01
+
+### Fixed
+
+- **deal-tags listed 0 products in production:** the Products REST endpoint has no `status=any` (it returns an empty list);
+  omitting the status filter already returns every status. The truncation guard caught it (no write happened).
+
 ## [0.5.107.81] - 2026-12-01
 
 ### Added
