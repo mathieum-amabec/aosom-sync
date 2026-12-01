@@ -3,6 +3,7 @@ import {
   liquidationEligible,
   weekScore,
   selectWeek,
+  isOffSeasonForWeek,
   weekKey,
   resolveWeek,
   planDealTags,
@@ -91,6 +92,32 @@ describe("weekly pick", () => {
   it("caps the size", () => {
     const ps = Array.from({ length: 100 }, (_, i) => prod(`p${i}`, [v(`P${i}`, 60, 100)], { productType: `Cat${i} > x` }));
     expect(selectWeek(ps, new Set(), 40, 5)).toHaveLength(40);
+  });
+});
+
+describe("winter rule for the weekly pick", () => {
+  const dec = new Date("2026-12-01T16:00:00Z"), jun = new Date("2026-06-01T16:00:00Z"), feb28 = new Date("2027-02-28T16:00:00Z"), mar1 = new Date("2027-03-01T16:00:00Z");
+  it("excludes summer products from Nov 1 to end of February", () => {
+    expect(isOffSeasonForWeek("Patio & Garden > Lawn & Garden > Raised Garden Beds > Galvanized Planter Boxes", dec)).toBe(true);
+    expect(isOffSeasonForWeek("Patio & Garden > Patio Shade > Patio Umbrellas > Sun Umbrellas", feb28)).toBe(true);
+    expect(isOffSeasonForWeek("Toys & Games > Kids Outdoor Play > Gym Sets & Swings", dec)).toBe(true);
+    expect(isOffSeasonForWeek("Sports & Recreation > Lawn Games > Trampolines", dec)).toBe(true);
+  });
+  it("keeps winter-friendly outdoor products and everything indoors", () => {
+    expect(isOffSeasonForWeek("Patio & Garden > Lawn & Garden > Sheds", dec)).toBe(false);
+    expect(isOffSeasonForWeek("Patio & Garden > Fire Pits", dec)).toBe(false);
+    expect(isOffSeasonForWeek("Patio & Garden > Wedding & Events Tents > Car Shelters", dec)).toBe(false);
+    expect(isOffSeasonForWeek("Home Furnishings > Bedroom Furniture > Beds", dec)).toBe(false);
+    expect(isOffSeasonForWeek("Sports & Recreation > Exercise Equipment > Dumbbells", dec)).toBe(false);
+  });
+  it("allows summer products from March 1", () => {
+    expect(isOffSeasonForWeek("Patio & Garden > Patio Furniture > Patio Furniture Sets", mar1)).toBe(false);
+    expect(isOffSeasonForWeek("Patio & Garden > Patio Furniture > Patio Furniture Sets", jun)).toBe(false);
+  });
+  it("selectWeek skips them when given the date", () => {
+    const ps = [prod("bed", [v("B", 50, 100)], { productType: "Patio & Garden > Lawn & Garden > Raised Garden Beds" }), prod("sofa", [v("S", 70, 100)])];
+    expect(selectWeek(ps, new Set(), 40, 5, dec)).toEqual(["sofa"]);
+    expect(selectWeek(ps, new Set(), 40, 5)).toEqual(["bed", "sofa"]);
   });
 });
 
