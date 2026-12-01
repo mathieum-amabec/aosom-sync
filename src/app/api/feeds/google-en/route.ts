@@ -1,4 +1,5 @@
 import { getFeedItems } from "@/lib/feeds/source";
+import { stripExternalCompareAtForMerchantFeed } from "@/lib/feeds/external-compare-at";
 import { buildGoogleFeed } from "@/lib/feeds/feed";
 import { EN_STOREFRONT_BASE_URL } from "@/lib/insights";
 import { recordFeedSync } from "@/lib/database";
@@ -15,6 +16,8 @@ const CACHE = "public, max-age=0, s-maxage=600, stale-while-revalidate=600"; // 
 export async function GET() {
   try {
     const items = await getFeedItems({ english: true, rich: true });
+    // Merchant Center: no supplier/competitor "was" price in the feed (see external-compare-at.ts).
+    await stripExternalCompareAtForMerchantFeed(items);
     const xml = buildGoogleFeed(items, {
       title: "Furnish Direct — Google Merchant feed (EN)",
       link: EN_STOREFRONT_BASE_URL,

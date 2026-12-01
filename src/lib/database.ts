@@ -3,6 +3,7 @@ import path from "path";
 import fs from "fs";
 import crypto from "crypto";
 import type { SyncRun, SyncLogEntry, ChangeType } from "@/types/sync";
+import { COMPARE_AT_REFERENCES_DDL } from "@/lib/compare-at-references-schema";
 import type { UserRole } from "@/lib/config";
 import { DEFAULT_PUBLICATION_SCHEDULE, DEFAULT_BLOG_SCHEDULE } from "@/lib/config";
 import type { AosomProduct } from "@/types/aosom";
@@ -172,6 +173,8 @@ async function _initSchemaImpl(): Promise<void> {
       aosom_price REAL, reason TEXT, detected_at INTEGER NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_sell_price_history_sku ON sell_price_history(sku, detected_at)`,
+    // External crossed-price references A/C (compare-at.ts, Mat 2026-12-01) — see compare-at-references-schema.ts.
+    ...COMPARE_AT_REFERENCES_DDL,
     `CREATE INDEX IF NOT EXISTS idx_price_history_sku ON price_history(sku)`,
     `CREATE INDEX IF NOT EXISTS idx_price_history_change_type ON price_history(change_type)`,
     `CREATE INDEX IF NOT EXISTS idx_price_history_detected_at ON price_history(detected_at)`,

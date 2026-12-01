@@ -80,10 +80,11 @@ describe("planCompareAt", () => {
       ["D", src(100, [])],
     ]);
     const p = planCompareAt([live("A", 59.99), live("B", 59.99, 80), live("C", 100, 100), live("D", 100, 95)], sources, NOW);
+    // corrections (clears) are ordered before first-time sets (2026-12-01)
     expect(p.changes).toEqual([
-      expect.objectContaining({ sku: "A", action: "set", to: 72.99 }),
       expect.objectContaining({ sku: "C", action: "clear", from: 100, to: null }),
       expect.objectContaining({ sku: "D", action: "clear", from: 95, to: null }),
+      expect.objectContaining({ sku: "A", action: "set", to: 72.99 }),
     ]);
     expect(p.keptValid).toBe(1); // B already shows a valid 80
   });

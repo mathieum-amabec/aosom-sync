@@ -1,4 +1,5 @@
 import { getFeedItems } from "@/lib/feeds/source";
+import { stripExternalCompareAtForMerchantFeed } from "@/lib/feeds/external-compare-at";
 import { buildBingFeed } from "@/lib/feeds/feed";
 import { STOREFRONT_BASE_URL } from "@/lib/insights";
 import { recordFeedSync } from "@/lib/database";
@@ -11,6 +12,8 @@ const CACHE = "public, max-age=0, s-maxage=600, stale-while-revalidate=600"; // 
 export async function GET() {
   try {
     const items = await getFeedItems({ rich: true });
+    // Merchant Center: no supplier/competitor "was" price in the feed (see external-compare-at.ts).
+    await stripExternalCompareAtForMerchantFeed(items);
     const xml = buildBingFeed(items, {
       title: "Ameublo Direct — Bing / Microsoft Shopping feed",
       link: STOREFRONT_BASE_URL,

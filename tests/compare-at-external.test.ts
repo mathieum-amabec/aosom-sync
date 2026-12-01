@@ -1,0 +1,202 @@
+import { describe, it, expect } from "vitest";
+import {
+  externalReferencePrice,
+  planCompareAt,
+  MAX_COMPETITOR_DISCOUNT,
+  type ExternalReference,
+  type LiveVariant,
+  type PriceSource,
+  type PriceStep,
+} from "@/lib/compare-at";
+import { isValidObservation } from "@/lib/compare-at-references-db";
+import { dropExternalCompareAt } from "@/lib/feeds/external-compare-at";
+import type { FeedItem } from "@/lib/feeds/feed";
+
+const NOW = Math.floor(Date.UTC(2026, 11, 1, 12, 0, 0) / 1000);
+const ago = (days: number) => NOW - days * 86_400;
+const step = (oldPrice: number, newPrice: number, daysAgo: number): PriceStep => ({ oldPrice, newPrice, at: ago(daysAgo) });
+const A = (price: number, daysAgo = 1): ExternalReference => ({ source: "aosom_regular", price, observedAt: ago(daysAgo) });
+const C = (price: number, daysAgo = 1): ExternalReference => ({ source: "competitor", price, observedAt: ago(daysAgo) });
+const live = (sku: string, price: number, compareAtPrice: number | null = null): LiveVariant => ({ sku, variantId: `v-${sku}`, price, compareAtPrice });
+const src = (dbPrice: number, external: ExternalReference[] = [], steps: PriceStep[] = []): PriceSource => ({ dbPrice, steps, firstSeenAt: ago(200), external });
+
+describe("externalReferencePrice", () => {
+  it("uses the Aosom regular price (A) when the price is 10 % or more below it", () => {
+    expect(externalReferencePrice(168.88, [A(229.99)])).toBe(229.99);
+  });
+
+  it("returns null when the discount against A is under 10 %", () => {
+    expect(externalReferencePrice(168.88, [A(179.99)])).toBeNull();
+  });
+
+  it("keeps the HIGHEST A ever observed (references never expire)", () => {
+    expect(externalReferencePrice(100, [A(140, 300), A(125, 2)])).toBe(140);
+  });
+
+  it("uses a competitor crossed price (C) when no A is known and the discount is at most 50 %", () => {
+    expect(externalReferencePrice(169.99, [C(259.99)])).toBe(259.99);
+  });
+
+  it("ignores (never trims) a competitor price implying more than 50 % off", () => {
+    expect(MAX_COMPETITOR_DISCOUNT).toBe(0.5);
+    expect(externalReferencePrice(100, [C(260)])).toBeNull();
+    expect(externalReferencePrice(100, [C(260), C(150)])).toBe(150);
+  });
+
+  it("never lets C go above A: A wins when C is higher", () => {
+    expect(externalReferencePrice(100, [A(130), C(180)])).toBe(130);
+  });
+
+  it("with both A and a lower C, shows A (A is the ceiling and the highest)", () => {
+    expect(externalReferencePrice(100, [A(150), C(140)])).toBe(150);
+  });
+
+  it("returns null without references or with junk values", () => {
+    expect(externalReferencePrice(100, undefined)).toBeNull();
+    expect(externalReferencePrice(100, [])).toBeNull();
+    expect(externalReferencePrice(100, [A(NaN), C(-5)])).toBeNull();
+  });
+});
+
+describe("planCompareAt with external references (A/C)", () => {
+  it("sets the crossed price from A on a product that had none", () => {
+    const p = planCompareAt([live("S1", 168.88)], new Map([["S1", src(168.88, [A(229.99)])]]), NOW);
+    expect(p.changes).toEqual([expect.objectContaining({ sku: "S1", action: "set", from: null, to: 229.99 })]);
+  });
+
+  it("RAISES a valid but lower crossed price (from our history) to the higher A", () => {
+    const p = planCompareAt([live("S1", 100, 115)], new Map([["S1", src(100, [A(140)])]]), NOW);
+    expect(p.changes).toEqual([expect.objectContaining({ sku: "S1", action: "set", from: 115, to: 140 })]);
+  });
+
+  it("puts A back when a price writer replaced it with the last (lower) price — it does not re-sync down", () => {
+    // A = 229.99 was shown; a 10 %+ price drop made updateShopifyVariantPrice write compare_at = old price 189.99
+    const p = planCompareAt([live("S1", 168.88, 189.99)], new Map([["S1", src(168.88, [A(229.99)])]]), NOW);
+    expect(p.changes).toEqual([expect.objectContaining({ action: "set", from: 189.99, to: 229.99 })]);
+  });
+
+  it("is stable: once the higher price is shown, nothing changes on the next runs", () => {
+    const sources = new Map([["S1", src(168.88, [A(229.99)])]]);
+    for (let i = 0; i < 3; i++) {
+      const p = planCompareAt([live("S1", 168.88, 229.99)], sources, NOW + i * 86_400 * 200);
+      expect(p.changes).toEqual([]);
+      expect(p.keptValid).toBe(1);
+    }
+  });
+
+  it("never LOWERS a crossed price already higher than every reference", () => {
+    const p = planCompareAt([live("S1", 100, 180)], new Map([["S1", src(100, [A(140)])]]), NOW);
+    expect(p.changes).toEqual([]);
+    expect(p.keptValid).toBe(1);
+  });
+
+  it("uses our own history when it is higher than the external reference", () => {
+    const steps = [step(160, 100, 20)];
+    const p = planCompareAt([live("S1", 100)], new Map([["S1", src(100, [A(140)], steps)]]), NOW);
+    expect(p.changes).toEqual([expect.objectContaining({ action: "set", to: 160 })]);
+  });
+
+  it("clears the display only when our price rises to/above the reference, and restores it when the price comes back down", () => {
+    const sources = (price: number) => new Map([["S1", src(price, [A(150)])]]);
+    const up = planCompareAt([live("S1", 155, 150)], sources(155), NOW);
+    expect(up.changes).toEqual([expect.objectContaining({ action: "clear", from: 150 })]);
+    // the reference is still stored: the price falls back to 120 -> A is shown again
+    const down = planCompareAt([live("S1", 120, null)], sources(120), NOW);
+    expect(down.changes).toEqual([expect.objectContaining({ action: "set", to: 150 })]);
+  });
+
+  it("does not touch products whose Shopify price is drifting (the reconcile goes first)", () => {
+    const p = planCompareAt([live("S1", 99)], new Map([["S1", src(100, [A(150)])]]), NOW);
+    expect(p.skippedDrift).toBe(1);
+    expect(p.changes).toEqual([]);
+  });
+});
+
+describe("planCompareAt — guards on a competitor price already shown (review 2026-12-01)", () => {
+  it("replaces a shown C by A once A becomes known and is lower (C must never exceed A)", () => {
+    const p = planCompareAt([live("S1", 100, 260)], new Map([["S1", src(100, [C(260, 30), A(200)])]]), NOW);
+    expect(p.changes).toEqual([expect.objectContaining({ action: "set", from: 260, to: 200, basis: "aosom_regular" })]);
+  });
+
+  it("clears a shown C that now implies more than 50 % off after a price drop, when nothing else qualifies", () => {
+    const p = planCompareAt([live("S1", 80, 200)], new Map([["S1", src(80, [C(200)])]]), NOW);
+    expect(p.changes).toEqual([expect.objectContaining({ action: "clear", from: 200, to: null })]);
+  });
+
+  it("does NOT lower a shown price that is not a refused C (e.g. an A, or our own history)", () => {
+    const p = planCompareAt([live("S1", 80, 200)], new Map([["S1", src(80, [A(200), C(300)])]]), NOW);
+    expect(p.changes).toEqual([]);
+    expect(p.keptValid).toBe(1);
+  });
+
+  it("records which source justifies each set (audit trail)", () => {
+    const p = planCompareAt(
+      [live("H", 100), live("AR", 100), live("CR", 100)],
+      new Map([
+        ["H", src(100, [A(115)], [step(160, 100, 20)])],
+        ["AR", src(100, [A(140)])],
+        ["CR", src(100, [C(150)])],
+      ]),
+      NOW,
+    );
+    const by = Object.fromEntries(p.changes.map((c) => [c.sku, c.basis]));
+    expect(by).toEqual({ H: "history", AR: "aosom_regular", CR: "competitor" });
+  });
+});
+
+describe("planCompareAt — write order under the per-run cap", () => {
+  it("puts clears, then fixes of a shown crossed price, before first-time A/C sets", () => {
+    const sources = new Map<string, PriceSource>([
+      ["NEW1", src(100, [A(150)])],
+      ["FIX", src(100, [A(150)])],
+      ["CLR", src(100)],
+      ["NEW2", src(100, [A(150)])],
+    ]);
+    const p = planCompareAt([live("NEW1", 100), live("FIX", 100, 120), live("CLR", 100, 90), live("NEW2", 100)], sources, NOW);
+    expect(p.changes.map((c) => c.sku)).toEqual(["CLR", "FIX", "NEW1", "NEW2"]);
+  });
+});
+
+describe("externalReferencePrice — boundaries", () => {
+  it("accepts exactly 10 % off and exactly 50 % off for C", () => {
+    expect(externalReferencePrice(90, [A(100)])).toBe(100);
+    expect(externalReferencePrice(100, [C(200)])).toBe(200);
+    expect(externalReferencePrice(100, [C(200.02)])).toBeNull();
+  });
+});
+
+describe("isValidObservation", () => {
+  const ok = { sku: "835-325V01BK", source: "aosom_regular" as const, price: 229.99, observedAt: NOW };
+  it("accepts a well-formed observation", () => expect(isValidObservation(ok, NOW)).toBe(true));
+  it("rejects bad SKU, source, price or date (seconds only, not in the future)", () => {
+    expect(isValidObservation({ ...ok, sku: " " }, NOW)).toBe(false);
+    expect(isValidObservation({ ...ok, source: "other" as never }, NOW)).toBe(false);
+    expect(isValidObservation({ ...ok, price: 0 }, NOW)).toBe(false);
+    expect(isValidObservation({ ...ok, observedAt: 12 }, NOW)).toBe(false);
+    expect(isValidObservation({ ...ok, observedAt: NOW * 1000 }, NOW)).toBe(false); // milliseconds
+    expect(isValidObservation({ ...ok, observedAt: NOW + 3 * 86_400 }, NOW)).toBe(false);
+  });
+});
+
+describe("dropExternalCompareAt (Merchant Center feeds)", () => {
+  const item = (id: string, price: number, compareAtPrice: number | null) => ({ id, price, compareAtPrice }) as unknown as FeedItem;
+  it("removes a 'was' price that is a supplier/competitor reference, keeps our own, matches SKU case-insensitively", () => {
+    const items = [item("835-325v01bk", 168.88, 229.99), item("OWN", 50, 70), item("NONE", 10, null)];
+    const refs = new Map<string, ExternalReference[]>([["835-325V01BK", [A(229.99)]], ["OWN", [A(90)]]]);
+    expect(dropExternalCompareAt(items, refs)).toBe(1);
+    expect(items.map((i) => i.compareAtPrice)).toEqual([null, 70, null]);
+  });
+});
+
+describe("planCompareAt — refused C with only a small allowed reference left (review 2, 2026-12-01)", () => {
+  it("replaces the refused C by A even when A is under 10 % off, instead of clearing", () => {
+    const p = planCompareAt([live("S1", 100, 200)], new Map([["S1", src(100, [C(200, 30), A(105)])]]), NOW);
+    expect(p.changes).toEqual([expect.objectContaining({ action: "set", from: 200, to: 105, basis: "aosom_regular" })]);
+  });
+
+  it("is then stable: the next run keeps 105 (a crossed price above the price is kept under 10 %)", () => {
+    const p = planCompareAt([live("S1", 100, 105)], new Map([["S1", src(100, [C(200, 30), A(105)])]]), NOW);
+    expect(p.changes).toEqual([]);
+    expect(p.keptValid).toBe(1);
+  });
+});
