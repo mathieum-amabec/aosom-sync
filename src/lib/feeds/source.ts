@@ -12,6 +12,7 @@ import { getCachedImageStyles, getCachedImageVerdicts, getSetting, getSupplierMa
 import { feedMaterial } from "./material";
 import type { AdImageStyle } from "../image-style";
 import { isInternalProduct } from "../internal-product";
+import { DEAL_TAGS_MODE_KEY, DEAL_TAG_LIQUIDATION, DEAL_TAG_WEEK } from "../deal-tags";
 import { outOfSeasonRule, seasonalRules, seasonalRulesFromSetting, SEASONAL_WINDOWS_KEY, type SeasonalRule } from "../sold-out-hide";
 
 export interface ShopifyFeedVariant {
@@ -45,6 +46,8 @@ export interface ShopifyFeedProduct {
    * NOT published to the storefront. Such a product's /products/{handle} page 404s, so it
    * must be excluded from the feed (Google Merchant: "Product page unavailable"). */
   published_at?: string | null;
+  /** Comma-separated Shopify tags (deal tags drive the Pinterest liquidation feed, see deal-tags.ts). */
+  tags?: string | null;
   /** Shopify creation timestamp (ISO) — the lead-photo guard only alerts on RECENT imports. */
   created_at?: string | null;
   images?: Array<{ id?: number | string | null; src: string }>;
@@ -336,6 +339,9 @@ export function shopifyToFeedItems(
      * (assembled size from custom.lc_dims). Off for Meta/Pinterest/Reddit, whose specs
      * do not define these attributes. */
     rich?: boolean;
+    /** Deal tags are live (deal-tags.ts): set `dealTagged` on each item so the Pinterest liquidation feed follows the
+     * tags. Off (the default) leaves it undefined and that feed keeps its crossed-price rule. */
+    dealTags?: boolean;
     /**
      * Meta only: photo stem -> lifestyle/studio (image_styles cache). When given, an item's
      * image_link must be a LIFESTYLE photo — Mat's rule (2026-10-30): every Meta ad shows a
@@ -463,6 +469,7 @@ export function shopifyToFeedItems(
         ...(styles ? { imageStyle: isLifestyle(imageLink) ? ("lifestyle" as const) : ("studio" as const) } : {}),
         price,
         compareAtPrice,
+        ...(opts.dealTags ? { dealTagged: hasDealTag(p.tags) } : {}),
         availability,
         condition: "new",
         brand,
@@ -771,7 +778,7 @@ export async function fetchShopifyFeedProducts(): Promise<ShopifyFeedProduct[]> 
   let pageInfo: string | null = null;
   let pages = 0;
   do {
-    const params = new URLSearchParams({ limit: "250", fields: "id,title,handle,vendor,status,product_type,body_html,images,variants,published_at,created_at,options" });
+    const params = new URLSearchParams({ limit: "250", fields: "id,title,handle,vendor,status,product_type,body_html,images,variants,published_at,created_at,options,tags" });
     if (pageInfo) params.set("page_info", pageInfo);
     const res = await fetchWithRetry(`${base}/products.json?${params}`, token);
     if (!res.ok) throw new Error(`Shopify products fetch failed: ${res.status}`);
@@ -803,6 +810,8 @@ export async function loadSeasonalRules(): Promise<SeasonalRule[]> {
 
 export async function getFeedItems(opts: { english?: boolean; rich?: boolean; lifestyle?: boolean } = {}): Promise<FeedItem[]> {
   const products = await fetchShopifyFeedProducts();
+  // A settings hiccup (or a mocked getSetting) must never break a feed: unknown = off.
+  const dealTags = await Promise.resolve().then(() => getSetting(DEAL_TAGS_MODE_KEY)).then((m) => m === "live").catch(() => false);
   const seasonRules = await loadSeasonalRules();
   const imageStyles = opts.lifestyle ? await fetchImageStyles(products) : undefined;
 
@@ -833,12 +842,12 @@ export async function getFeedItems(opts: { english?: boolean; rich?: boolean; li
       if (bodyEn) p.bodyEn = bodyEn;
     }
     const { nonCompliant, verified } = await fetchImageVerdictStems(products, { strict: opts.lifestyle });
-    const items = shopifyToFeedItems(products, { preferEnglishTitle: true, nonCompliantStems: nonCompliant, verifiedStems: verified, optionValueEn, rich: opts.rich, imageStyles, seasonRules });
+    const items = shopifyToFeedItems(products, { preferEnglishTitle: true, nonCompliantStems: nonCompliant, verifiedStems: verified, optionValueEn, rich: opts.rich, imageStyles, seasonRules, dealTags });
     return opts.rich ? overlaySupplierMaterial(items, "en") : items;
   }
 
   const { nonCompliant, verified } = await fetchImageVerdictStems(products, { strict: opts.lifestyle });
-  const items = shopifyToFeedItems(products, { nonCompliantStems: nonCompliant, verifiedStems: verified, rich: opts.rich, imageStyles, seasonRules });
+  const items = shopifyToFeedItems(products, { nonCompliantStems: nonCompliant, verifiedStems: verified, rich: opts.rich, imageStyles, seasonRules, dealTags });
   return opts.rich ? overlaySupplierMaterial(items, "fr") : items;
 }
 
@@ -900,4 +909,9 @@ async function fetchImageVerdictStems(
     console.warn(`[FEED] vision-classification lookup failed (non-fatal, additional images withheld):`, err);
   }
   return { nonCompliant, verified };
+}
+
+/** True when a comma-separated Shopify tag list carries a deal tag (`liquidation` / `aubaine-semaine`, deal-tags.ts). */
+export function hasDealTag(tags: string | null | undefined): boolean {
+  return (tags ?? "").split(",").some((t) => { const x = t.trim().toLowerCase(); return x === DEAL_TAG_LIQUIDATION || x === DEAL_TAG_WEEK; });
 }

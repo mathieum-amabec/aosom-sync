@@ -18,6 +18,8 @@ export interface FeedItem {
   additionalImageLinks: string[];
   price: number;                 // numeric, CAD (current selling price)
   compareAtPrice?: number | null; // Shopify compare_at_price — the regular "was" price when on sale
+  /** Product carries a deal tag (`liquidation` / `aubaine-semaine`, deal-tags.ts). Undefined = unknown. */
+  dealTagged?: boolean;
   availability: "in stock" | "out of stock";
   condition: "new";
   brand: string;
