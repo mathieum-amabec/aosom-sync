@@ -6,12 +6,12 @@ import { defaultDealTagsDeps } from "@/lib/deal-tags-db";
 
 /**
  * GET /api/cron/deal-tags — daily, after the compare-at sync. Maintains the `liquidation` (our own price dropped
- * >= 20 %) and `aubaine-semaine` (40 weekly picks, rotated every Monday) tags that drive the red badge and the
- * Liquidation collection (see deal-tags.ts). `settings.deal_tags_mode` = off | dry | live (default off); `dry`
+ * >= 20 %), `aubaine-semaine` (40 weekly picks, rotated every Monday) and `presque-epuise` (1-40 units left) tags
+ * that drive the red badge, the Liquidation collection and the low-stock message (see deal-tags.ts). `settings.deal_tags_mode` = off | dry | live (default off); `dry`
  * stores the plan in `deal_tags_last_plan` and writes nothing. Protected by CRON_SECRET (Bearer).
  */
 export const dynamic = "force-dynamic";
-export const maxDuration = 300;
+export const maxDuration = 800; // writes stop after WRITE_BUDGET_MS (600 s) so the run is always recorded
 
 export async function GET(request: Request) {
   if (!verifyCronSecret(request.headers.get("authorization"))) {

@@ -12,6 +12,7 @@ import { getCachedImageStyles, getCachedImageVerdicts, getSetting, getSupplierMa
 import { feedMaterial } from "./material";
 import type { AdImageStyle } from "../image-style";
 import { isInternalProduct } from "../internal-product";
+import { DEAL_TAGS_MODE_KEY, DEAL_TAG_LIQUIDATION, DEAL_TAG_WEEK } from "../deal-tags";
 import { outOfSeasonRule, seasonalRules, seasonalRulesFromSetting, SEASONAL_WINDOWS_KEY, type SeasonalRule } from "../sold-out-hide";
 
 export interface ShopifyFeedVariant {
@@ -83,6 +84,11 @@ const HOUSE_BRAND_EN = "Furnish Direct";
 /** Replace any "Aosom" occurrence with the house brand and tidy whitespace.
  * `houseBrand` selects the locale's identity so an EN description never reads
  * "Ameublo Direct" on a page that brands itself Furnish Direct. */
+/** True when a comma-separated Shopify tag list carries a deal tag (`liquidation` / `aubaine-semaine`, deal-tags.ts). */
+export function hasDealTag(tags: string | null | undefined): boolean {
+  return (tags ?? "").split(",").some((t) => { const x = t.trim().toLowerCase(); return x === DEAL_TAG_LIQUIDATION || x === DEAL_TAG_WEEK; });
+}
+
 export function scrubSupplier(s: string, houseBrand: string = HOUSE_BRAND): string {
   return s.replace(SUPPLIER_GLOBAL, houseBrand).replace(/\s{2,}/g, " ").trim();
 }
@@ -338,6 +344,9 @@ export function shopifyToFeedItems(
      * (assembled size from custom.lc_dims). Off for Meta/Pinterest/Reddit, whose specs
      * do not define these attributes. */
     rich?: boolean;
+    /** Deal tags are live (deal-tags.ts): set `dealTagged` on each item so the Pinterest liquidation feed follows the
+     * tags. Off (the default) leaves it undefined and that feed keeps its crossed-price rule. */
+    dealTags?: boolean;
     /**
      * Meta only: photo stem -> lifestyle/studio (image_styles cache). When given, an item's
      * image_link must be a LIFESTYLE photo — Mat's rule (2026-10-30): every Meta ad shows a
@@ -465,7 +474,7 @@ export function shopifyToFeedItems(
         ...(styles ? { imageStyle: isLifestyle(imageLink) ? ("lifestyle" as const) : ("studio" as const) } : {}),
         price,
         compareAtPrice,
-        dealTagged: /(^|,)s*(liquidation|aubaine-semaine)s*(,|$)/i.test(p.tags ?? ""),
+        ...(opts.dealTags ? { dealTagged: hasDealTag(p.tags) } : {}),
         availability,
         condition: "new",
         brand,
@@ -806,6 +815,8 @@ export async function loadSeasonalRules(): Promise<SeasonalRule[]> {
 
 export async function getFeedItems(opts: { english?: boolean; rich?: boolean; lifestyle?: boolean } = {}): Promise<FeedItem[]> {
   const products = await fetchShopifyFeedProducts();
+  // A settings hiccup (or a mocked getSetting) must never break a feed: unknown = off.
+  const dealTags = await Promise.resolve().then(() => getSetting(DEAL_TAGS_MODE_KEY)).then((m) => m === "live").catch(() => false);
   const seasonRules = await loadSeasonalRules();
   const imageStyles = opts.lifestyle ? await fetchImageStyles(products) : undefined;
 
@@ -836,12 +847,12 @@ export async function getFeedItems(opts: { english?: boolean; rich?: boolean; li
       if (bodyEn) p.bodyEn = bodyEn;
     }
     const { nonCompliant, verified } = await fetchImageVerdictStems(products, { strict: opts.lifestyle });
-    const items = shopifyToFeedItems(products, { preferEnglishTitle: true, nonCompliantStems: nonCompliant, verifiedStems: verified, optionValueEn, rich: opts.rich, imageStyles, seasonRules });
+    const items = shopifyToFeedItems(products, { preferEnglishTitle: true, nonCompliantStems: nonCompliant, verifiedStems: verified, optionValueEn, rich: opts.rich, imageStyles, seasonRules, dealTags });
     return opts.rich ? overlaySupplierMaterial(items, "en") : items;
   }
 
   const { nonCompliant, verified } = await fetchImageVerdictStems(products, { strict: opts.lifestyle });
-  const items = shopifyToFeedItems(products, { nonCompliantStems: nonCompliant, verifiedStems: verified, rich: opts.rich, imageStyles, seasonRules });
+  const items = shopifyToFeedItems(products, { nonCompliantStems: nonCompliant, verifiedStems: verified, rich: opts.rich, imageStyles, seasonRules, dealTags });
   return opts.rich ? overlaySupplierMaterial(items, "fr") : items;
 }
 

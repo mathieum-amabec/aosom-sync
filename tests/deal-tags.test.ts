@@ -12,6 +12,9 @@ import {
   isExternalCrossed,
   DEAL_TAG_LIQUIDATION,
   DEAL_TAG_WEEK,
+  DEAL_TAG_LOW_STOCK,
+  withSupplierStock,
+  lowStockEligible,
   DEAL_WEEK_KEY,
   MAX_TAG_WRITES_PER_RUN,
   type DealProduct,
@@ -21,6 +24,7 @@ import {
 } from "@/lib/deal-tags";
 import { toDealProduct } from "@/lib/deal-tags-db";
 import { isLiquidationItem } from "@/lib/feeds/pinterest-rss";
+import { hasDealTag } from "@/lib/feeds/source";
 import type { FeedItem } from "@/lib/feeds/feed";
 
 const v = (sku: string, price: number, compareAtPrice: number | null = null, inventory: number | null = 100): DealVariant => ({ sku, price, compareAtPrice, inventory });
@@ -154,6 +158,7 @@ function deps(over: Partial<DealTagsDeps> & { store?: Record<string, string>; pr
     loadProducts: async () => products,
     loadExternalPrices: async () => new Map(),
     loadOwnReferences: async () => new Map(),
+    loadSupplierStock: async () => new Map(),
     writeTags: vi.fn(async () => {}),
     ...over,
   };
@@ -180,7 +185,7 @@ describe("runDealTags", () => {
     const { d, store } = deps({ store: { deal_tags_mode: "live" } });
     const r = await runDealTags({ deps: d });
     expect(r.applied).toBe(r.planned);
-    expect(d.writeTags).toHaveBeenCalledWith("liq", expect.arrayContaining([DEAL_TAG_LIQUIDATION]));
+    expect(d.writeTags).toHaveBeenCalledWith(expect.objectContaining({ productId: "liq", add: [DEAL_TAG_LIQUIDATION], remove: [] }));
     expect(JSON.parse(store[DEAL_WEEK_KEY]).key).toBe("2026-11-30");
   });
   it("refuses a truncated listing", async () => {
@@ -191,16 +196,66 @@ describe("runDealTags", () => {
   });
   it("caps writes per run and counts failures", async () => {
     const many = Array.from({ length: 1200 }, (_, i) => prod(`p${i}`, [v(`P${i}`, 70, 100)], { tags: [] }));
-    const writeTags = vi.fn(async (id: string) => { if (id === "p0") throw new Error("boom"); });
+    const writeTags = vi.fn(async (c: { productId: string }) => { if (c.productId === "p0") throw new Error("boom"); });
     const { d } = deps({ store: { deal_tags_mode: "live" }, products: many, writeTags });
     const r = await runDealTags({ deps: d });
     expect(writeTags).toHaveBeenCalledTimes(MAX_TAG_WRITES_PER_RUN);
     expect(r.failed).toBe(1);
     expect(r.deferred).toBe(r.planned - MAX_TAG_WRITES_PER_RUN);
   });
+  it("stops writing when the time budget is spent (the run still ends and is recorded)", async () => {
+    let t = Date.parse("2026-12-01T16:00:00Z");
+    const many = Array.from({ length: 1200 }, (_, i) => prod(`p${i}`, [v(`P${i}`, 70, 100)], { tags: [] }));
+    const writeTags = vi.fn(async () => { t += 61_000; });
+    const { d } = deps({ store: { deal_tags_mode: "live" }, products: many, writeTags, now: () => new Date(t) });
+    const r = await runDealTags({ deps: d });
+    expect(r.applied).toBe(10);
+    expect(r.deferred).toBe(r.planned - 10);
+  });
+  it("uses the supplier stock for untracked variants", async () => {
+    const ps = [...Array.from({ length: 1000 }, (_, i) => prod(`f${i}`, [v(`F${i}`, 100)], { tags: [] })), prod("low", [v("LOW-1", 100, null, null)], { tags: [] })];
+    const { d } = deps({ store: { deal_tags_mode: "live" }, products: ps, loadSupplierStock: async () => new Map([["LOW-1", 12]]) });
+    await runDealTags({ deps: d });
+    expect(d.writeTags).toHaveBeenCalledWith(expect.objectContaining({ productId: "low", add: [DEAL_TAG_LOW_STOCK] }));
+  });
   it("parses the mode", () => {
     expect(parseDealTagsMode("live")).toBe("live");
     expect(parseDealTagsMode("x")).toBe("off");
+  });
+});
+
+describe("presque-epuise (1 to 40 units left)", () => {
+  it("tags 1..40, not 0 or 41, and only active published products", () => {
+    expect(lowStockEligible(prod("1", [v("A", 10, null, 40)]))).toBe(true);
+    expect(lowStockEligible(prod("1", [v("A", 10, null, 1)]))).toBe(true);
+    expect(lowStockEligible(prod("1", [v("A", 10, null, 41)]))).toBe(false);
+    expect(lowStockEligible(prod("1", [v("A", 10, null, 0)]))).toBe(false);
+    expect(lowStockEligible(prod("1", [v("A", 10, null, null)]))).toBe(false); // unknown stock: no claim
+    expect(lowStockEligible(prod("1", [v("A", 10, null, 5)], { status: "draft" }))).toBe(false);
+  });
+  it("fills untracked variants from the supplier stock, keeps tracked ones", () => {
+    const [p] = withSupplierStock([prod("1", [v("a-1", 10, null, null), v("B", 10, null, 7)])], new Map([["A-1", 30], ["B", 99]]));
+    expect(p.variants.map((x) => x.inventory)).toEqual([30, 7]);
+  });
+  it("removes the tag from a drafted product", () => {
+    const ch = planDealTags([prod("1", [v("A", 10, null, 5)], { status: "draft", tags: ["presque-epuise"] })], none, new Set());
+    expect(ch).toEqual([expect.objectContaining({ productId: "1", remove: [DEAL_TAG_LOW_STOCK] })]);
+  });
+});
+
+describe("planDealTags ordering under the cap", () => {
+  it("removals first, then the week's picks, then the rest", () => {
+    const ps = [prod("liq", [v("L", 70, 100)], { tags: [] }), prod("wk", [v("W", 95, 100)], { tags: ["lifestyle-verified"] }), prod("old", [v("O", 100)], { tags: ["liquidation"] })];
+    expect(planDealTags(ps, none, new Set(["wk"])).map((c) => c.productId)).toEqual(["old", "wk", "liq"]);
+  });
+});
+
+describe("hasDealTag (feed tag parsing)", () => {
+  it("finds a deal tag anywhere in Shopify's comma+space list, case-insensitively", () => {
+    expect(hasDealTag("lifestyle-verified, liquidation")).toBe(true);
+    expect(hasDealTag("a, Aubaine-Semaine , z")).toBe(true);
+    expect(hasDealTag("liquidations, presque-epuise")).toBe(false);
+    expect(hasDealTag(null)).toBe(false);
   });
 });
 

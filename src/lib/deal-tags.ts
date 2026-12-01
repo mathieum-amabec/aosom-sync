@@ -3,19 +3,23 @@
  *
  * Once the crossed price also comes from the Aosom regular price / a competitor (compare-at.ts, A/C), almost the whole
  * catalogue shows a crossed price. So the red "-XX %" badge and the Liquidation collection are reserved for two tags
- * this job manages (and ONLY these two; every other tag is left as is):
+ * this job manages (it adds/removes ONLY its own tags, atomically; every other tag is left as is):
  *   - `liquidation`     — OUR OWN selling price really dropped by >= 20 %, measured on our price history (the same
  *                         rule as compare-at.ts), NOT on the crossed price shown, which may be a higher A/C reference;
  *   - `aubaine-semaine` — 40 products picked every Monday (Toronto time) and rotated: active, lifestyle-verified,
  *                         more than 40 units in stock, the deepest discounts, at most 5 per sub-category,
  *                         none from last week's pick.
- * Low stock ("Presque épuisé", <= 40 units) needs no tag: the theme reads the Shopify inventory directly.
+ *   - `presque-epuise`  — 1 to 40 units left to sell. 61 % of variants are not inventory-tracked in Shopify, so the
+ *                         quantity comes from the supplier feed with the site's own safety buffer (deal-tags-db.ts).
  *
  * Pure functions + dependency-injected orchestrator (same pattern as compare-at.ts). `deal_tags_mode` off|dry|live.
  */
 export const DEAL_TAG_LIQUIDATION = "liquidation";
 export const DEAL_TAG_WEEK = "aubaine-semaine";
-export const MANAGED_TAGS: readonly string[] = [DEAL_TAG_LIQUIDATION, DEAL_TAG_WEEK];
+export const DEAL_TAG_LOW_STOCK = "presque-epuise";
+export const MANAGED_TAGS: readonly string[] = [DEAL_TAG_LIQUIDATION, DEAL_TAG_WEEK, DEAL_TAG_LOW_STOCK];
+/** "Presque épuisé" from 1 to this many units left (Mat, 2026-12-01). */
+export const LOW_STOCK_MAX = 40;
 export const DEAL_TAGS_MODE_KEY = "deal_tags_mode";
 export const DEAL_WEEK_KEY = "deal_week_selection";
 export const DEAL_PLAN_KEY = "deal_tags_last_plan";
@@ -29,6 +33,8 @@ export const WEEK_MIN_INVENTORY = 41;
 export const WEEK_MAX_PER_CATEGORY = 5;
 export const LIFESTYLE_TAG = "lifestyle-verified";
 export const MAX_TAG_WRITES_PER_RUN = 250;
+/** Writes stop after this long so the run always ends (and is recorded) inside the function time limit. */
+export const WRITE_BUDGET_MS = 600_000;
 /** A product listing smaller than this is treated as truncated; nothing is written. */
 export const MIN_PRODUCTS_SEEN = 1000;
 
@@ -61,6 +67,28 @@ export type ExternalPrices = Map<string, number[]>;
  * price shown is used when it is not an A/C reference, since their crossed price is always our own history.
  */
 export type OwnReferences = Map<string, number | null>;
+
+/** Upper-case SKU -> units we may sell, from the supplier feed with the site's safety buffer (untracked variants). */
+export type SupplierStock = Map<string, number>;
+
+/** Untracked variants (inventory null) take their sellable quantity from the supplier feed when it is known. */
+export function withSupplierStock(products: DealProduct[], stock: SupplierStock): DealProduct[] {
+  if (stock.size === 0) return products;
+  return products.map((p) => ({
+    ...p,
+    variants: p.variants.map((v) => {
+      if (v.inventory !== null) return v;
+      const q = stock.get(v.sku.trim().toUpperCase());
+      return q === undefined ? v : { ...v, inventory: q };
+    }),
+  }));
+}
+
+/** `presque-epuise`: an active, published product with a variant that has 1..LOW_STOCK_MAX units to sell. */
+export function lowStockEligible(p: DealProduct, max = LOW_STOCK_MAX): boolean {
+  if (p.status !== "active" || !p.published) return false;
+  return p.variants.some((v) => v.inventory !== null && v.inventory > 0 && v.inventory <= max);
+}
 
 const discountOf = (v: DealVariant): number =>
   v.compareAtPrice !== null && v.compareAtPrice > v.price + EPS && v.price > 0 ? (v.compareAtPrice - v.price) / v.compareAtPrice : 0;
@@ -171,6 +199,7 @@ export function planDealTags(products: DealProduct[], external: ExternalPrices, 
     if (liquidationEligible(p, external, own)) want.add(DEAL_TAG_LIQUIDATION);
     // A weekly pick keeps its tag all week while it is still sellable; it drops out if it sells out or goes inactive.
     if (weekIds.has(p.id) && p.status === "active" && p.published && p.variants.some(available)) want.add(DEAL_TAG_WEEK);
+    if (lowStockEligible(p)) want.add(DEAL_TAG_LOW_STOCK);
     const have = new Set(MANAGED_TAGS.filter((t) => hasTag(p.tags, t)));
     const add = [...want].filter((t) => !have.has(t));
     const remove = [...have].filter((t) => !want.has(t));
@@ -178,8 +207,9 @@ export function planDealTags(products: DealProduct[], external: ExternalPrices, 
     const kept = p.tags.filter((t) => !MANAGED_TAGS.includes(t.trim().toLowerCase()));
     changes.push({ productId: p.id, add, remove, tags: [...kept, ...want] });
   }
-  // Removals first: under the write cap a stale red badge disappears before new ones appear.
-  return changes.sort((a, b) => (b.remove.length ? 1 : 0) - (a.remove.length ? 1 : 0));
+  // Under the write cap: removals first (a stale red badge goes before new ones appear), then the week's picks.
+  const rank = (c: TagChange) => (c.remove.length ? 0 : c.add.includes(DEAL_TAG_WEEK) ? 1 : 2);
+  return changes.map((c, i) => ({ c, i })).sort((a, b) => rank(a.c) - rank(b.c) || a.i - b.i).map((x) => x.c);
 }
 
 export interface DealTagsDeps {
@@ -189,7 +219,9 @@ export interface DealTagsDeps {
   loadProducts(): Promise<DealProduct[]>;
   loadExternalPrices(): Promise<ExternalPrices>;
   loadOwnReferences(): Promise<OwnReferences>;
-  writeTags(productId: string, tags: string[]): Promise<void>;
+  loadSupplierStock(): Promise<SupplierStock>;
+  /** Adds then removes ONLY the given tags (atomic per call); never rewrites the whole tag list. */
+  writeTags(change: TagChange): Promise<void>;
 }
 
 export interface DealTagsResult {
@@ -209,8 +241,10 @@ export async function runDealTags(opts: { deps: DealTagsDeps; mode?: DealTagsMod
   const mode = opts.mode ?? parseDealTagsMode(await d.getSetting(DEAL_TAGS_MODE_KEY));
   const base: DealTagsResult = { mode, productsSeen: 0, week: null, planned: 0, liquidation: 0, applied: 0, failed: 0, deferred: 0 };
   if (mode === "off") return { ...base, skipped: "off" };
-  const products = await d.loadProducts();
-  if (products.length < MIN_PRODUCTS_SEEN) return { ...base, productsSeen: products.length, skipped: `listing-incomplete:${products.length}` };
+  const t0 = d.now().getTime();
+  const listed = await d.loadProducts();
+  if (listed.length < MIN_PRODUCTS_SEEN) return { ...base, productsSeen: listed.length, skipped: `listing-incomplete:${listed.length}` };
+  const products = withSupplierStock(listed, await d.loadSupplierStock());
   const external = await d.loadExternalPrices();
   const own = await d.loadOwnReferences();
   const now = d.now();
@@ -222,14 +256,15 @@ export async function runDealTags(opts: { deps: DealTagsDeps; mode?: DealTagsMod
   if (mode === "dry") return { ...result, skipped: "dry-run" };
   if (fresh) await d.setSetting(DEAL_WEEK_KEY, JSON.stringify(selection));
   const todo = changes.slice(0, MAX_TAG_WRITES_PER_RUN);
-  result.deferred = changes.length - todo.length;
   for (const c of todo) {
+    if (d.now().getTime() - t0 > WRITE_BUDGET_MS) break;
     try {
-      await d.writeTags(c.productId, c.tags);
+      await d.writeTags(c);
       result.applied++;
     } catch {
       result.failed++;
     }
   }
+  result.deferred = changes.length - result.applied - result.failed;
   return result;
 }

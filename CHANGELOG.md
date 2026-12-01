@@ -13,6 +13,13 @@ All notable changes to Aosom Sync will be documented in this file.
   price shown) and `aubaine-semaine` = 40 picks every Monday (Toronto), rotated week to week (active, lifestyle-verified,
   > 40 in stock, deepest discounts, max 5 per sub-category). Removals first, 250 writes per run, a truncated product
   listing writes nothing. Dry run on prod 2026-12-01: 43 liquidation + 40 weekly picks = ~83 products.
+- Third managed tag `presque-epuise` (1-40 units left to sell): 61 % of variants are not inventory-tracked in Shopify,
+  so their quantity comes from the supplier feed with the site safety buffer (`stockBufferQty`).
+- Writes are atomic GraphQL `tagsAdd` / `tagsRemove` of the managed tags only (no full tag-list rewrite, so a tag another
+  job adds meanwhile cannot be lost); every product status is listed so a drafted product loses its tags; writes stop
+  after 600 s (maxDuration 800); week picks are written right after removals.
+- The Pinterest liquidation feed only switches to the tags once `deal_tags_mode` is `live` (until then it keeps the
+  20 % markdown rule).
 - The Pinterest "Liquidation" RSS feed follows the deal tags (feed items now carry `dealTagged`).
 
 ## [0.5.107.80] - 2026-12-01
