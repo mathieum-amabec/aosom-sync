@@ -58,7 +58,7 @@ export async function loadDealProducts(): Promise<DealProduct[]> {
   for (let i = 0; i < MAX_PAGES; i++) {
     const qs = pageInfo
       ? `limit=250&page_info=${pageInfo}&fields=id,status,published_at,product_type,tags,variants`
-      : `limit=250&status=any&fields=id,status,published_at,product_type,tags,variants`;
+      : `limit=250&fields=id,status,published_at,product_type,tags,variants`; // no status filter = every status (REST has no "any")
     const res = await shopifyFetch(`/products.json?${qs}`);
     if (!res.ok) throw new Error(`Shopify products fetch failed: ${res.status}`);
     const data = (await res.json()) as { products: RestProduct[] };
