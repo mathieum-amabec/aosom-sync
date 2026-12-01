@@ -139,8 +139,6 @@ export function weekScore(p: DealProduct): number | null {
   return best;
 }
 
-/** Category used for the per-category cap: the first TWO levels ("Home Furnishings > Bedroom Furniture"); the top level
- * alone has only ~7 values, which would cap the weekly pick near 35. */
 /**
  * Winter rule for the weekly pick (Mat, 2026-12-01: raised garden beds were picked in December). From Nov 1 to the end
  * of February (Toronto date), summer products are not picked: patio, garden, shade, camping, outdoor play, lawn games,
@@ -148,13 +146,15 @@ export function weekScore(p: DealProduct): number | null {
  * snow and ice gear, heaters.
  */
 const SUMMER_TYPE = /^(patio & garden|toys & games > kids outdoor play|sports & recreation > (lawn games|bikes & scooters|water sports|camping))/i;
-const WINTER_OK_TYPE = /sheds?|outdoor storage|deck box|fire pits?|car shelters?|snow|ice fishing|heaters?|chicken coops?/i;
+const WINTER_OK_TYPE = /\bsheds?\b|outdoor storage|deck box|fire pits?|car shelters?|snow|\bsleds?\b|ice fishing|heaters?|chicken coops?/i;
 export function isOffSeasonForWeek(productType: string, now: Date): boolean {
   const md = Number(new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto", month: "2-digit", day: "2-digit" }).format(now).replace(/\D/g, ""));
   const winter = md >= 1101 || md < 301;
   return winter && SUMMER_TYPE.test(productType.trim()) && !WINTER_OK_TYPE.test(productType);
 }
 
+/** Category used for the per-category cap: the first TWO levels ("Home Furnishings > Bedroom Furniture"); the top level
+ * alone has only ~7 values, which would cap the weekly pick near 35. */
 const topCategory = (t: string): string => t.split(">").slice(0, 2).map((x) => x.trim().toLowerCase()).join(" > ") || "other";
 
 /** The week's pick: deepest discounts first, at most `maxPerCategory` per sub-category, none from `previous`. */
