@@ -4,7 +4,7 @@
  */
 import { ensureSchema } from "@/lib/database";
 import { displayedPriceSource, type PriceSource, type PriceStep, type SellStep } from "@/lib/compare-at";
-import { loadExternalReferences } from "@/lib/compare-at-references-db";
+import { loadExternalReferences, normaliseRefSku } from "@/lib/compare-at-references-db";
 
 /** Price steps and first-seen date for every product linked to Shopify. */
 export async function loadCompareAtSources(): Promise<Map<string, PriceSource>> {
@@ -62,7 +62,7 @@ export async function loadDisplayedPriceSources(): Promise<Map<string, PriceSour
   const out = new Map<string, PriceSource>();
   for (const [sku, src] of base) {
     const shown = displayedPriceSource(src, sellPrice.get(sku) ?? null, steps.get(sku) ?? []);
-    const refs = external.get(sku);
+    const refs = external.get(normaliseRefSku(sku));
     out.set(sku, refs && refs.length ? { ...shown, external: refs } : shown);
   }
   return out;

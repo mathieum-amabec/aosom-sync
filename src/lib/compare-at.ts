@@ -141,20 +141,40 @@ export const MAX_COMPETITOR_DISCOUNT = 0.5;
  * when it passes the guards above, whichever is higher — and only when the price is MIN_DISCOUNT or more below it.
  */
 export function externalReferencePrice(currentPrice: number, refs: ExternalReference[] | undefined, opts: { minDiscount?: number } = {}): number | null {
+  return evaluateExternalReferences(currentPrice, refs, opts).ref;
+}
+
+export interface ExternalEvaluation {
+  /** The reference to show, or null. */
+  ref: number | null;
+  /** Which source `ref` comes from. */
+  source: ExternalReferenceSource | null;
+  /** Competitor prices that are stored but NOT allowed at the current price (above A, or > 50 % off). */
+  rejectedCompetitor: number[];
+}
+
+/** Same rule as externalReferencePrice, also telling the source and the competitor prices it rejects. */
+export function evaluateExternalReferences(currentPrice: number, refs: ExternalReference[] | undefined, opts: { minDiscount?: number } = {}): ExternalEvaluation {
   const minDiscount = opts.minDiscount ?? SYNC.MIN_DISCOUNT_DISPLAY_PERCENT / 100;
-  if (!refs || refs.length === 0 || !Number.isFinite(currentPrice) || currentPrice <= 0) return null;
+  const none: ExternalEvaluation = { ref: null, source: null, rejectedCompetitor: [] };
+  if (!refs || refs.length === 0 || !Number.isFinite(currentPrice) || currentPrice <= 0) return none;
   const valid = refs.filter((r) => Number.isFinite(r.price) && r.price > 0);
   const aosom = valid.filter((r) => r.source === "aosom_regular").map((r) => r.price);
   const aosomMax = aosom.length ? Math.max(...aosom) : null;
-  const comp = valid
-    .filter((r) => r.source === "competitor")
-    .map((r) => r.price)
-    .filter((p) => (p - currentPrice) / p <= MAX_COMPETITOR_DISCOUNT + 1e-9)
-    .filter((p) => aosomMax === null || p <= aosomMax + EPS);
-  const candidates = [...(aosomMax !== null ? [aosomMax] : []), ...comp];
-  if (candidates.length === 0) return null;
-  const ref = Math.max(...candidates);
-  return ref > currentPrice + EPS && (ref - currentPrice) / ref >= minDiscount - 1e-9 ? ref : null;
+  const allowed: number[] = [];
+  const rejected: number[] = [];
+  for (const r of valid) {
+    if (r.source !== "competitor") continue;
+    const ok = (r.price - currentPrice) / r.price <= MAX_COMPETITOR_DISCOUNT + 1e-9 && (aosomMax === null || r.price <= aosomMax + EPS);
+    (ok ? allowed : rejected).push(r.price);
+  }
+  const compMax = allowed.length ? Math.max(...allowed) : null;
+  let ref: number | null = null;
+  let source: ExternalReferenceSource | null = null;
+  if (aosomMax !== null) { ref = aosomMax; source = "aosom_regular"; }
+  if (compMax !== null && (ref === null || compMax > ref + EPS)) { ref = compMax; source = "competitor"; }
+  const shown = ref !== null && ref > currentPrice + EPS && (ref - currentPrice) / ref >= minDiscount - 1e-9;
+  return { ref: shown ? ref : null, source: shown ? source : null, rejectedCompetitor: rejected };
 }
 
 /** One change of OUR sell price (`sell_price_history`). `oldPrice` is null for the first one. */
@@ -191,6 +211,8 @@ export interface CompareAtChange {
   from: number | null;
   to: number | null;
   price: number;
+  /** What justifies a "set": our own price history or an external reference (audit trail). */
+  basis?: "history" | ExternalReferenceSource;
 }
 export interface CompareAtPlan {
   changes: CompareAtChange[];
@@ -212,13 +234,28 @@ export function planCompareAt(live: LiveVariant[], sources: Map<string, PriceSou
     if (!src) { plan.noHistory++; continue; }
     if (Math.abs(v.price - src.dbPrice) > 0.01) { plan.skippedDrift++; continue; }
     const fromHistory = referencePrice(v.price, src.steps, src.firstSeenAt, nowS, opts);
-    const fromExternal = externalReferencePrice(v.price, src.external, { minDiscount });
+    const ext = evaluateExternalReferences(v.price, src.external, { minDiscount });
+    const fromExternal = ext.ref;
     const desired = fromHistory === null ? fromExternal : fromExternal === null ? fromHistory : Math.max(fromHistory, fromExternal);
+    const basis: CompareAtChange["basis"] =
+      fromExternal !== null && (fromHistory === null || fromExternal > fromHistory + EPS) ? (ext.source ?? undefined) : "history";
     const hasValid = validCrossed(v.compareAtPrice, v.price, minDiscount);
+    // A competitor price (C) on display that the guards now refuse (Aosom's regular price became known and is lower, or
+    // the price fell so far that it implies > 50 % off) is replaced by the best allowed reference, or cleared. This is the
+    // ONLY case where a crossed price is lowered, and only when the value shown IS that refused competitor price.
+    const shownIsRefusedC =
+      v.compareAtPrice !== null &&
+      ext.rejectedCompetitor.some((p) => Math.abs(p - (v.compareAtPrice as number)) <= EPS) &&
+      !(desired !== null && Math.abs(desired - v.compareAtPrice) <= EPS);
+    if (shownIsRefusedC) {
+      if (desired !== null) plan.changes.push({ sku: v.sku, variantId: v.variantId, action: "set", from: v.compareAtPrice, to: desired, price: v.price, basis });
+      else plan.changes.push({ sku: v.sku, variantId: v.variantId, action: "clear", from: v.compareAtPrice, to: null, price: v.price });
+      continue;
+    }
     // An external reference (A/C) is permanent: when the crossed price shown is LOWER than it (never set, or replaced by
     // a price writer that put the last price back), raise it. A crossed price already higher is never lowered.
     if (fromExternal !== null && desired !== null && (v.compareAtPrice === null || v.compareAtPrice < desired - EPS)) {
-      plan.changes.push({ sku: v.sku, variantId: v.variantId, action: "set", from: v.compareAtPrice, to: desired, price: v.price });
+      plan.changes.push({ sku: v.sku, variantId: v.variantId, action: "set", from: v.compareAtPrice, to: desired, price: v.price, basis });
       continue;
     }
     if (desired === null) {
@@ -232,8 +269,12 @@ export function planCompareAt(live: LiveVariant[], sources: Map<string, PriceSou
       continue;
     }
     if (hasValid) { plan.keptValid++; continue; } // never overwrite an already-valid crossed price
-    plan.changes.push({ sku: v.sku, variantId: v.variantId, action: "set", from: v.compareAtPrice, to: desired, price: v.price });
+    plan.changes.push({ sku: v.sku, variantId: v.variantId, action: "set", from: v.compareAtPrice, to: desired, price: v.price, basis });
   }
+  // Under the per-run write cap, corrections go first: clears, then fixes of a crossed price already shown (restores,
+  // raises, refused competitor prices), then first-time sets — so a bulk load of A/C never delays a correction.
+  const rank = (c: CompareAtChange) => (c.action === "clear" ? 0 : c.from !== null ? 1 : 2);
+  plan.changes = plan.changes.map((c, i) => ({ c, i })).sort((a, b) => rank(a.c) - rank(b.c) || a.i - b.i).map((x) => x.c);
   return plan;
 }
 

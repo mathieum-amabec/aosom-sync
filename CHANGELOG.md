@@ -7,12 +7,22 @@ All notable changes to Aosom Sync will be documented in this file.
 ### Added
 
 - **External crossed-price references (A/C) that never expire** (`compare-at.ts`, new table `compare_at_references`,
-  `compare-at-references-db.ts`): on Mat's lawyer's advice the "Ancien prix" may also be the Aosom regular price seen on
-  aosom.ca (A) or, failing that, a competitor's crossed price for the same SKU (C). Each observation is stored append-only
-  with its date, URL and proof. The daily compare-at sync shows the highest of our own history and A/C, RAISES a lower
-  crossed price to it (including one a price writer replaced with the last price), never lowers a higher one, and only
-  hides it while our price is at or above the reference (it comes back by itself). Guards on C: ignored above A, and
-  ignored (never trimmed) when it implies more than 50 % off. No collector yet: nothing changes until rows are stored.
+  `compare-at-references-db.ts`): on Mat's lawyer's advice the crossed price may also be the Aosom regular price seen on
+  aosom.ca (A) or, failing that, a competitor's crossed price for the same SKU (C). One row per (SKU, source, price) keeps
+  the first observation (date, URL, proof) and the last time it was seen; nothing deletes or lowers it. The daily
+  compare-at sync shows the highest of our own history and A/C, RAISES a lower crossed price to it (including one a price
+  writer replaced with the last price), never lowers it, and only hides it while our price is at or above the reference
+  (it comes back by itself). Guards on C: never above A, ignored (never trimmed) when it implies more than 50 % off; a C
+  already shown that the guards now refuse is replaced by the best allowed reference or cleared. Each set records its
+  basis (history / aosom_regular / competitor). Under the 300-writes cap, clears and fixes run before first-time sets.
+- **Merchant Center feeds stay on our own prices** (`feeds/external-compare-at.ts`): the Google (FR/EN) and Bing feeds
+  drop a "was" price that is an A/C reference (Google's price policy only accepts a price we charged), so only the
+  storefront and the Meta/Pinterest feeds show those discounts.
+
+### Notes
+
+- Once an A/C crossed price is on Shopify, the sell-price sync's existing `discountCap` keeps any future markup at least
+  10 % under it (the profit floor still wins). No collector is wired yet: nothing changes until references are stored.
 
 ## [0.5.107.79] - 2026-11-30
 

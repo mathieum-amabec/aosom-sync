@@ -9,6 +9,8 @@ import {
   type PriceStep,
 } from "@/lib/compare-at";
 import { isValidObservation } from "@/lib/compare-at-references-db";
+import { dropExternalCompareAt } from "@/lib/feeds/external-compare-at";
+import type { FeedItem } from "@/lib/feeds/feed";
 
 const NOW = Math.floor(Date.UTC(2026, 11, 1, 12, 0, 0) / 1000);
 const ago = (days: number) => NOW - days * 86_400;
@@ -110,13 +112,78 @@ describe("planCompareAt with external references (A/C)", () => {
   });
 });
 
+describe("planCompareAt — guards on a competitor price already shown (review 2026-12-01)", () => {
+  it("replaces a shown C by A once A becomes known and is lower (C must never exceed A)", () => {
+    const p = planCompareAt([live("S1", 100, 260)], new Map([["S1", src(100, [C(260, 30), A(200)])]]), NOW);
+    expect(p.changes).toEqual([expect.objectContaining({ action: "set", from: 260, to: 200, basis: "aosom_regular" })]);
+  });
+
+  it("clears a shown C that now implies more than 50 % off after a price drop, when nothing else qualifies", () => {
+    const p = planCompareAt([live("S1", 80, 200)], new Map([["S1", src(80, [C(200)])]]), NOW);
+    expect(p.changes).toEqual([expect.objectContaining({ action: "clear", from: 200, to: null })]);
+  });
+
+  it("does NOT lower a shown price that is not a refused C (e.g. an A, or our own history)", () => {
+    const p = planCompareAt([live("S1", 80, 200)], new Map([["S1", src(80, [A(200), C(300)])]]), NOW);
+    expect(p.changes).toEqual([]);
+    expect(p.keptValid).toBe(1);
+  });
+
+  it("records which source justifies each set (audit trail)", () => {
+    const p = planCompareAt(
+      [live("H", 100), live("AR", 100), live("CR", 100)],
+      new Map([
+        ["H", src(100, [A(115)], [step(160, 100, 20)])],
+        ["AR", src(100, [A(140)])],
+        ["CR", src(100, [C(150)])],
+      ]),
+      NOW,
+    );
+    const by = Object.fromEntries(p.changes.map((c) => [c.sku, c.basis]));
+    expect(by).toEqual({ H: "history", AR: "aosom_regular", CR: "competitor" });
+  });
+});
+
+describe("planCompareAt — write order under the per-run cap", () => {
+  it("puts clears, then fixes of a shown crossed price, before first-time A/C sets", () => {
+    const sources = new Map<string, PriceSource>([
+      ["NEW1", src(100, [A(150)])],
+      ["FIX", src(100, [A(150)])],
+      ["CLR", src(100)],
+      ["NEW2", src(100, [A(150)])],
+    ]);
+    const p = planCompareAt([live("NEW1", 100), live("FIX", 100, 120), live("CLR", 100, 90), live("NEW2", 100)], sources, NOW);
+    expect(p.changes.map((c) => c.sku)).toEqual(["CLR", "FIX", "NEW1", "NEW2"]);
+  });
+});
+
+describe("externalReferencePrice — boundaries", () => {
+  it("accepts exactly 10 % off and exactly 50 % off for C", () => {
+    expect(externalReferencePrice(90, [A(100)])).toBe(100);
+    expect(externalReferencePrice(100, [C(200)])).toBe(200);
+    expect(externalReferencePrice(100, [C(200.02)])).toBeNull();
+  });
+});
+
 describe("isValidObservation", () => {
   const ok = { sku: "835-325V01BK", source: "aosom_regular" as const, price: 229.99, observedAt: NOW };
-  it("accepts a well-formed observation", () => expect(isValidObservation(ok)).toBe(true));
-  it("rejects bad SKU, source, price or date", () => {
-    expect(isValidObservation({ ...ok, sku: " " })).toBe(false);
-    expect(isValidObservation({ ...ok, source: "other" as never })).toBe(false);
-    expect(isValidObservation({ ...ok, price: 0 })).toBe(false);
-    expect(isValidObservation({ ...ok, observedAt: 12 })).toBe(false);
+  it("accepts a well-formed observation", () => expect(isValidObservation(ok, NOW)).toBe(true));
+  it("rejects bad SKU, source, price or date (seconds only, not in the future)", () => {
+    expect(isValidObservation({ ...ok, sku: " " }, NOW)).toBe(false);
+    expect(isValidObservation({ ...ok, source: "other" as never }, NOW)).toBe(false);
+    expect(isValidObservation({ ...ok, price: 0 }, NOW)).toBe(false);
+    expect(isValidObservation({ ...ok, observedAt: 12 }, NOW)).toBe(false);
+    expect(isValidObservation({ ...ok, observedAt: NOW * 1000 }, NOW)).toBe(false); // milliseconds
+    expect(isValidObservation({ ...ok, observedAt: NOW + 3 * 86_400 }, NOW)).toBe(false);
+  });
+});
+
+describe("dropExternalCompareAt (Merchant Center feeds)", () => {
+  const item = (id: string, price: number, compareAtPrice: number | null) => ({ id, price, compareAtPrice }) as unknown as FeedItem;
+  it("removes a 'was' price that is a supplier/competitor reference, keeps our own, matches SKU case-insensitively", () => {
+    const items = [item("835-325v01bk", 168.88, 229.99), item("OWN", 50, 70), item("NONE", 10, null)];
+    const refs = new Map<string, ExternalReference[]>([["835-325V01BK", [A(229.99)]], ["OWN", [A(90)]]]);
+    expect(dropExternalCompareAt(items, refs)).toBe(1);
+    expect(items.map((i) => i.compareAtPrice)).toEqual([null, 70, null]);
   });
 });

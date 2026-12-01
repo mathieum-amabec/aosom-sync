@@ -15,6 +15,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("@/lib/feeds/source", () => ({ getFeedItems: vi.fn() }));
 vi.mock("@/lib/database", () => ({ recordFeedSync: vi.fn() }));
+// Merchant Center routes strip supplier/competitor "was" prices; covered in compare-at-external.test.ts.
+vi.mock("@/lib/compare-at-references-db", () => ({ loadExternalReferences: vi.fn(async () => new Map()) }));
 vi.mock("@/lib/insights", () => ({ STOREFRONT_BASE_URL: "https://ameublodirect.ca", EN_STOREFRONT_BASE_URL: "https://furnishdirect.ca" }));
 
 import { getFeedItems } from "@/lib/feeds/source";

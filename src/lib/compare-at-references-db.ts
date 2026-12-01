@@ -1,7 +1,8 @@
 /**
  * Storage of external crossed-price references (compare-at.ts `ExternalReference`): the Aosom regular price (A) and a
- * competitor's crossed price (C), each observation kept with its date, URL and proof. APPEND-ONLY by design — the
- * compare-at sync reads every observation ever stored, so a reference never expires and is never lowered.
+ * competitor's crossed price (C). One row per (SKU, source, price) keeps the first observation (date, URL, proof) and
+ * the last time the same price was seen again. Nothing in the app deletes or lowers a row — the compare-at sync reads
+ * them all, so a reference never expires. SKUs are normalised to upper case on write and on read.
  */
 import { ensureSchema } from "@/lib/database";
 import type { ExternalReference, ExternalReferenceSource } from "@/lib/compare-at";
@@ -10,7 +11,7 @@ export interface ReferenceObservation {
   sku: string;
   source: ExternalReferenceSource;
   price: number;
-  /** Epoch seconds the price was observed. */
+  /** Epoch SECONDS the price was observed. */
   observedAt: number;
   url?: string | null;
   /** Free-form proof: screenshot path, page excerpt, collector name. */
@@ -19,32 +20,44 @@ export interface ReferenceObservation {
 
 const SOURCES: ReadonlySet<string> = new Set<ExternalReferenceSource>(["aosom_regular", "competitor"]);
 
-/** Valid observation? (positive finite price, known source, non-empty SKU, plausible date). */
-export function isValidObservation(o: ReferenceObservation): boolean {
+export const normaliseRefSku = (sku: string): string => sku.trim().toUpperCase();
+
+/** Valid observation? (known source, non-empty SKU, positive price, a date in seconds between 2020 and tomorrow). */
+export function isValidObservation(o: ReferenceObservation, nowS: number = Math.floor(Date.now() / 1000)): boolean {
   return (
     typeof o.sku === "string" && o.sku.trim() !== "" &&
     SOURCES.has(o.source) &&
     Number.isFinite(o.price) && o.price > 0 &&
-    Number.isInteger(o.observedAt) && o.observedAt > 1_600_000_000
+    Number.isInteger(o.observedAt) && o.observedAt > 1_600_000_000 && o.observedAt <= nowS + 86_400
   );
 }
 
-/** Stores observations; an identical one (same SKU, source, price and date) is ignored. Returns rows inserted. */
-export async function recordReferenceObservations(rows: ReferenceObservation[]): Promise<number> {
+/**
+ * Stores observations. A price already stored for the same SKU and source only gets its `last_seen_at` moved forward
+ * (its first date, URL and proof are kept). Returns { inserted, refreshed, invalid }.
+ */
+export async function recordReferenceObservations(rows: ReferenceObservation[]): Promise<{ inserted: number; refreshed: number; invalid: number }> {
   const db = await ensureSchema();
-  let inserted = 0;
+  const res = { inserted: 0, refreshed: 0, invalid: 0 };
   for (const o of rows) {
-    if (!isValidObservation(o)) continue;
-    const r = await db.execute({
-      sql: `INSERT OR IGNORE INTO compare_at_references (sku, source, price, observed_at, url, evidence) VALUES (?, ?, ?, ?, ?, ?)`,
-      args: [o.sku.trim(), o.source, Math.round(o.price * 100) / 100, o.observedAt, o.url ?? null, o.evidence ?? null],
+    if (!isValidObservation(o)) { res.invalid++; continue; }
+    const sku = normaliseRefSku(o.sku);
+    const price = Math.round(o.price * 100) / 100;
+    const ins = await db.execute({
+      sql: `INSERT OR IGNORE INTO compare_at_references (sku, source, price, observed_at, last_seen_at, url, evidence) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      args: [sku, o.source, price, o.observedAt, o.observedAt, o.url ?? null, o.evidence ?? null],
     });
-    inserted += r.rowsAffected;
+    if (ins.rowsAffected > 0) { res.inserted++; continue; }
+    const up = await db.execute({
+      sql: `UPDATE compare_at_references SET last_seen_at = ? WHERE sku = ? AND source = ? AND price = ? AND last_seen_at < ?`,
+      args: [o.observedAt, sku, o.source, price, o.observedAt],
+    });
+    if (up.rowsAffected > 0) res.refreshed++;
   }
-  return inserted;
+  return res;
 }
 
-/** Every stored reference, per SKU. */
+/** Every stored reference, per upper-case SKU. */
 export async function loadExternalReferences(): Promise<Map<string, ExternalReference[]>> {
   const db = await ensureSchema();
   const r = await db.execute(`SELECT sku, source, price, observed_at FROM compare_at_references WHERE price > 0`);
@@ -52,7 +65,7 @@ export async function loadExternalReferences(): Promise<Map<string, ExternalRefe
   for (const row of r.rows) {
     const source = String(row.source);
     if (!SOURCES.has(source)) continue;
-    const sku = String(row.sku);
+    const sku = normaliseRefSku(String(row.sku));
     const list = out.get(sku) ?? [];
     list.push({ source: source as ExternalReferenceSource, price: Number(row.price), observedAt: Number(row.observed_at) });
     out.set(sku, list);

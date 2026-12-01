@@ -173,11 +173,13 @@ async function _initSchemaImpl(): Promise<void> {
     )`,
     `CREATE INDEX IF NOT EXISTS idx_sell_price_history_sku ON sell_price_history(sku, detected_at)`,
     // External crossed-price references (compare-at.ts, Mat 2026-12-01): Aosom regular price (A) and a competitor's
-    // crossed price (C), one row per observation with its proof. Append-only: nothing in the app deletes or lowers them.
+    // crossed price (C), one row per (SKU, source, price) with its proof: first and last time it was seen. Nothing in the
+    // app deletes or lowers them. SKUs are stored upper-case.
     `CREATE TABLE IF NOT EXISTS compare_at_references (
       id INTEGER PRIMARY KEY AUTOINCREMENT, sku TEXT NOT NULL, source TEXT NOT NULL, price REAL NOT NULL,
-      observed_at INTEGER NOT NULL, url TEXT, evidence TEXT, created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-      UNIQUE (sku, source, price, observed_at)
+      observed_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, url TEXT, evidence TEXT,
+      created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+      UNIQUE (sku, source, price)
     )`,
     `CREATE INDEX IF NOT EXISTS idx_compare_at_references_sku ON compare_at_references(sku)`,
     `CREATE INDEX IF NOT EXISTS idx_price_history_sku ON price_history(sku)`,
