@@ -20,6 +20,9 @@ export const DEAL_TAG_LOW_STOCK = "presque-epuise";
 export const MANAGED_TAGS: readonly string[] = [DEAL_TAG_LIQUIDATION, DEAL_TAG_WEEK, DEAL_TAG_LOW_STOCK];
 /** "Presque épuisé" from 1 to this many units left (Mat, 2026-12-01). */
 export const LOW_STOCK_MAX = 40;
+/** Hysteresis: a product already tagged keeps the tag up to this many units, so daily stock noise around 40 does not
+ * flip it on and off (and eat the write cap). */
+export const LOW_STOCK_KEEP_MAX = 45;
 export const DEAL_TAGS_MODE_KEY = "deal_tags_mode";
 export const DEAL_WEEK_KEY = "deal_week_selection";
 export const DEAL_PLAN_KEY = "deal_tags_last_plan";
@@ -84,10 +87,14 @@ export function withSupplierStock(products: DealProduct[], stock: SupplierStock)
   }));
 }
 
-/** `presque-epuise`: an active, published product with a variant that has 1..LOW_STOCK_MAX units to sell. */
+/**
+ * `presque-epuise`: an active, published product whose EVERY sellable variant has a known 1..max units left (one colour
+ * at 5 while another has 500 is not "almost sold out"). Unknown stock is never claimed.
+ */
 export function lowStockEligible(p: DealProduct, max = LOW_STOCK_MAX): boolean {
   if (p.status !== "active" || !p.published) return false;
-  return p.variants.some((v) => v.inventory !== null && v.inventory > 0 && v.inventory <= max);
+  const sellable = p.variants.filter((v) => v.inventory === null || v.inventory > 0);
+  return sellable.length > 0 && sellable.every((v) => v.inventory !== null && v.inventory <= max);
 }
 
 const discountOf = (v: DealVariant): number =>
@@ -124,7 +131,8 @@ export function weekScore(p: DealProduct): number | null {
   if (p.status !== "active" || !p.published || !hasTag(p.tags, LIFESTYLE_TAG)) return null;
   let best: number | null = null;
   for (const v of p.variants) {
-    if (v.inventory !== null && v.inventory < WEEK_MIN_INVENTORY) continue;
+    // Unknown stock (untracked, no supplier row) never qualifies: a weekly deal must be really available.
+    if (v.inventory === null || v.inventory < WEEK_MIN_INVENTORY) continue;
     const d = discountOf(v);
     if (d >= WEEK_MIN_DISCOUNT - 1e-9 && (best === null || d > best)) best = d;
   }
@@ -199,10 +207,12 @@ export function planDealTags(products: DealProduct[], external: ExternalPrices, 
     if (liquidationEligible(p, external, own)) want.add(DEAL_TAG_LIQUIDATION);
     // A weekly pick keeps its tag all week while it is still sellable; it drops out if it sells out or goes inactive.
     if (weekIds.has(p.id) && p.status === "active" && p.published && p.variants.some(available)) want.add(DEAL_TAG_WEEK);
-    if (lowStockEligible(p)) want.add(DEAL_TAG_LOW_STOCK);
+    const hadLow = hasTag(p.tags, DEAL_TAG_LOW_STOCK);
+    if (lowStockEligible(p, hadLow ? LOW_STOCK_KEEP_MAX : LOW_STOCK_MAX)) want.add(DEAL_TAG_LOW_STOCK);
     const have = new Set(MANAGED_TAGS.filter((t) => hasTag(p.tags, t)));
     const add = [...want].filter((t) => !have.has(t));
-    const remove = [...have].filter((t) => !want.has(t));
+    // Remove with the exact spelling the product carries (a hand-typed "Liquidation"), in case matching is case-exact.
+    const remove = p.tags.filter((t) => { const x = t.trim().toLowerCase(); return MANAGED_TAGS.includes(x) && !want.has(x); });
     if (!add.length && !remove.length) continue;
     const kept = p.tags.filter((t) => !MANAGED_TAGS.includes(t.trim().toLowerCase()));
     changes.push({ productId: p.id, add, remove, tags: [...kept, ...want] });

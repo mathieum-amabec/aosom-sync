@@ -74,6 +74,7 @@ describe("weekly pick", () => {
     expect(weekScore(prod("1", [v("A", 70, 100, 40)]))).toBeNull(); // low stock: not a weekly deal
     expect(weekScore(prod("1", [v("A", 95, 100)]))).toBeNull(); // 5 %
     expect(weekScore(prod("1", [v("A", 70, 100)], { tags: [] }))).toBeNull();
+    expect(weekScore(prod("1", [v("A", 70, 100, null)]))).toBeNull(); // unknown stock
   });
   it("takes the deepest discounts, max 5 per sub-category, none from last week", () => {
     const ps = [
@@ -134,7 +135,7 @@ describe("planDealTags", () => {
     const ch = planDealTags(ps, none, new Set(["3", "4"]));
     const by = Object.fromEntries(ch.map((c) => [c.productId, c]));
     expect(by["1"].tags).toEqual(["lifestyle-verified", "rabais", DEAL_TAG_LIQUIDATION]);
-    expect(by["2"]).toMatchObject({ remove: [DEAL_TAG_LIQUIDATION], tags: ["custom"] });
+    expect(by["2"]).toMatchObject({ remove: ["Liquidation"], tags: ["custom"] }); // exact spelling removed
     expect(by["3"].add).toEqual(expect.arrayContaining([DEAL_TAG_LIQUIDATION, DEAL_TAG_WEEK]));
     expect(by["4"]).toMatchObject({ remove: [DEAL_TAG_WEEK], tags: [] });
     expect(ch[0].remove.length).toBeGreaterThan(0); // removals first
@@ -236,6 +237,17 @@ describe("presque-epuise (1 to 40 units left)", () => {
   it("fills untracked variants from the supplier stock, keeps tracked ones", () => {
     const [p] = withSupplierStock([prod("1", [v("a-1", 10, null, null), v("B", 10, null, 7)])], new Map([["A-1", 30], ["B", 99]]));
     expect(p.variants.map((x) => x.inventory)).toEqual([30, 7]);
+  });
+  it("needs EVERY sellable variant low; unknown stock is never claimed", () => {
+    expect(lowStockEligible(prod("1", [v("A", 10, null, 5), v("B", 10, null, 500)]))).toBe(false);
+    expect(lowStockEligible(prod("1", [v("A", 10, null, 5), v("B", 10, null, 0)]))).toBe(true); // sold-out colour ignored
+    expect(lowStockEligible(prod("1", [v("A", 10, null, 5), v("B", 10, null, null)]))).toBe(false);
+  });
+  it("hysteresis: tagged at <= 40, kept up to 45, removed above", () => {
+    const at = (n: number, tagged: boolean) => planDealTags([prod("1", [v("A", 10, null, n)], { tags: tagged ? ["presque-epuise"] : [] })], none, new Set());
+    expect(at(43, false)).toEqual([]); // not yet
+    expect(at(43, true)).toEqual([]); // kept
+    expect(at(46, true)).toEqual([expect.objectContaining({ remove: ["presque-epuise"] })]);
   });
   it("removes the tag from a drafted product", () => {
     const ch = planDealTags([prod("1", [v("A", 10, null, 5)], { status: "draft", tags: ["presque-epuise"] })], none, new Set());

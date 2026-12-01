@@ -84,11 +84,6 @@ const HOUSE_BRAND_EN = "Furnish Direct";
 /** Replace any "Aosom" occurrence with the house brand and tidy whitespace.
  * `houseBrand` selects the locale's identity so an EN description never reads
  * "Ameublo Direct" on a page that brands itself Furnish Direct. */
-/** True when a comma-separated Shopify tag list carries a deal tag (`liquidation` / `aubaine-semaine`, deal-tags.ts). */
-export function hasDealTag(tags: string | null | undefined): boolean {
-  return (tags ?? "").split(",").some((t) => { const x = t.trim().toLowerCase(); return x === DEAL_TAG_LIQUIDATION || x === DEAL_TAG_WEEK; });
-}
-
 export function scrubSupplier(s: string, houseBrand: string = HOUSE_BRAND): string {
   return s.replace(SUPPLIER_GLOBAL, houseBrand).replace(/\s{2,}/g, " ").trim();
 }
@@ -914,4 +909,9 @@ async function fetchImageVerdictStems(
     console.warn(`[FEED] vision-classification lookup failed (non-fatal, additional images withheld):`, err);
   }
   return { nonCompliant, verified };
+}
+
+/** True when a comma-separated Shopify tag list carries a deal tag (`liquidation` / `aubaine-semaine`, deal-tags.ts). */
+export function hasDealTag(tags: string | null | undefined): boolean {
+  return (tags ?? "").split(",").some((t) => { const x = t.trim().toLowerCase(); return x === DEAL_TAG_LIQUIDATION || x === DEAL_TAG_WEEK; });
 }
