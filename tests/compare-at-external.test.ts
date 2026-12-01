@@ -187,3 +187,16 @@ describe("dropExternalCompareAt (Merchant Center feeds)", () => {
     expect(items.map((i) => i.compareAtPrice)).toEqual([null, 70, null]);
   });
 });
+
+describe("planCompareAt — refused C with only a small allowed reference left (review 2, 2026-12-01)", () => {
+  it("replaces the refused C by A even when A is under 10 % off, instead of clearing", () => {
+    const p = planCompareAt([live("S1", 100, 200)], new Map([["S1", src(100, [C(200, 30), A(105)])]]), NOW);
+    expect(p.changes).toEqual([expect.objectContaining({ action: "set", from: 200, to: 105, basis: "aosom_regular" })]);
+  });
+
+  it("is then stable: the next run keeps 105 (a crossed price above the price is kept under 10 %)", () => {
+    const p = planCompareAt([live("S1", 100, 105)], new Map([["S1", src(100, [C(200, 30), A(105)])]]), NOW);
+    expect(p.changes).toEqual([]);
+    expect(p.keptValid).toBe(1);
+  });
+});

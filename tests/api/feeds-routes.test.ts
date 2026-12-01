@@ -21,6 +21,7 @@ vi.mock("@/lib/insights", () => ({ STOREFRONT_BASE_URL: "https://ameublodirect.c
 
 import { getFeedItems } from "@/lib/feeds/source";
 import { recordFeedSync } from "@/lib/database";
+import { loadExternalReferences } from "@/lib/compare-at-references-db";
 
 import { GET as google } from "@/app/api/feeds/google/route";
 import { GET as bing } from "@/app/api/feeds/bing/route";
@@ -136,5 +137,26 @@ describe("locale", () => {
       if (label === "meta" || label === "meta-xml" || label === "meta-xml-en") expect(arg).toMatchObject({ lifestyle: true });
       else expect(arg ?? {}).not.toMatchObject({ lifestyle: true });
     }
+  });
+});
+
+describe("Merchant Center feeds drop a supplier/competitor was price (2026-12-01)", () => {
+  const onSale = () => [item({ id: "SKU-1", price: 99.99, compareAtPrice: 149.99 })];
+  it.each([["google", google], ["google-en", googleEn], ["bing", bing]] as const)("%s: no sale_price when the crossed price is an A/C reference", async (_l, handler) => {
+    vi.mocked(getFeedItems).mockResolvedValue(onSale() as never);
+    vi.mocked(loadExternalReferences).mockResolvedValue(new Map([["SKU-1", [{ source: "aosom_regular", price: 149.99, observedAt: 1_796_000_000 }]]]) as never);
+    const xml = await (await handler()).text();
+    expect(xml).not.toContain("149.99");
+  });
+  it("google: keeps our own crossed price (no matching reference)", async () => {
+    vi.mocked(getFeedItems).mockResolvedValue(onSale() as never);
+    const xml = await (await google()).text();
+    expect(xml).toContain("149.99");
+  });
+  it("google: a reference read failure answers 500 (Merchant Center keeps its previous copy)", async () => {
+    vi.mocked(getFeedItems).mockResolvedValue(onSale() as never);
+    vi.mocked(loadExternalReferences).mockRejectedValue(new Error("turso down"));
+    const res = await google();
+    expect(res.status).toBe(500);
   });
 });

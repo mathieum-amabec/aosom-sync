@@ -248,8 +248,18 @@ export function planCompareAt(live: LiveVariant[], sources: Map<string, PriceSou
       ext.rejectedCompetitor.some((p) => Math.abs(p - (v.compareAtPrice as number)) <= EPS) &&
       !(desired !== null && Math.abs(desired - v.compareAtPrice) <= EPS);
     if (shownIsRefusedC) {
-      if (desired !== null) plan.changes.push({ sku: v.sku, variantId: v.variantId, action: "set", from: v.compareAtPrice, to: desired, price: v.price, basis });
-      else plan.changes.push({ sku: v.sku, variantId: v.variantId, action: "clear", from: v.compareAtPrice, to: null, price: v.price });
+      if (desired !== null) {
+        plan.changes.push({ sku: v.sku, variantId: v.variantId, action: "set", from: v.compareAtPrice, to: desired, price: v.price, basis });
+      } else {
+        // Nothing reaches 10 % any more: fall back to the best ALLOWED reference still above the price (like any crossed
+        // price kept under 10 %, rule of 2026-11-10), else clear.
+        const fallback = evaluateExternalReferences(v.price, src.external, { minDiscount: 0 });
+        if (fallback.ref !== null && Math.abs(fallback.ref - (v.compareAtPrice as number)) > EPS) {
+          plan.changes.push({ sku: v.sku, variantId: v.variantId, action: "set", from: v.compareAtPrice, to: fallback.ref, price: v.price, basis: fallback.source ?? undefined });
+        } else {
+          plan.changes.push({ sku: v.sku, variantId: v.variantId, action: "clear", from: v.compareAtPrice, to: null, price: v.price });
+        }
+      }
       continue;
     }
     // An external reference (A/C) is permanent: when the crossed price shown is LOWER than it (never set, or replaced by
