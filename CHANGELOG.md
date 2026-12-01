@@ -2,6 +2,14 @@
 
 All notable changes to Aosom Sync will be documented in this file.
 
+## [0.5.107.83] - 2026-12-01
+
+### Changed
+
+- **Homepage "Tendances" carousel: % badge reserved for real deals** once `deal_tags_mode` is `live` (deal-tags.ts):
+  only products tagged `liquidation` / `aubaine-semaine` keep the badge and crossed price there; before that nothing
+  changes. `ProductFields.dealTagged` added (selectors/shopify-product.ts).
+
 ## [0.5.107.82] - 2026-12-01
 
 ### Fixed
