@@ -2,6 +2,19 @@
 
 All notable changes to Aosom Sync will be documented in this file.
 
+## [0.5.107.81] - 2026-12-01
+
+### Added
+
+- **Deal tags: a real deal stays rare** (`deal-tags.ts`, `deal-tags-db.ts`, `GET /api/cron/deal-tags` daily 11:15 UTC,
+  `settings.deal_tags_mode` off|dry|live, default off). With the Aosom regular price as crossed price (A/C) almost every
+  product shows a "Prix régulier"; the red badge and the Liquidation collection move to two tags this job manages (and
+  only these two): `liquidation` = OUR OWN price dropped >= 20 % (measured on our price history, not on the crossed
+  price shown) and `aubaine-semaine` = 40 picks every Monday (Toronto), rotated week to week (active, lifestyle-verified,
+  > 40 in stock, deepest discounts, max 5 per sub-category). Removals first, 250 writes per run, a truncated product
+  listing writes nothing. Dry run on prod 2026-12-01: 43 liquidation + 40 weekly picks = ~83 products.
+- The Pinterest "Liquidation" RSS feed follows the deal tags (feed items now carry `dealTagged`).
+
 ## [0.5.107.80] - 2026-12-01
 
 ### Added

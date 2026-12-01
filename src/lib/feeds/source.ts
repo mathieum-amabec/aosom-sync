@@ -45,6 +45,8 @@ export interface ShopifyFeedProduct {
    * NOT published to the storefront. Such a product's /products/{handle} page 404s, so it
    * must be excluded from the feed (Google Merchant: "Product page unavailable"). */
   published_at?: string | null;
+  /** Comma-separated Shopify tags (deal tags drive the Pinterest liquidation feed, see deal-tags.ts). */
+  tags?: string | null;
   /** Shopify creation timestamp (ISO) — the lead-photo guard only alerts on RECENT imports. */
   created_at?: string | null;
   images?: Array<{ id?: number | string | null; src: string }>;
@@ -463,6 +465,7 @@ export function shopifyToFeedItems(
         ...(styles ? { imageStyle: isLifestyle(imageLink) ? ("lifestyle" as const) : ("studio" as const) } : {}),
         price,
         compareAtPrice,
+        dealTagged: /(^|,)s*(liquidation|aubaine-semaine)s*(,|$)/i.test(p.tags ?? ""),
         availability,
         condition: "new",
         brand,
@@ -771,7 +774,7 @@ export async function fetchShopifyFeedProducts(): Promise<ShopifyFeedProduct[]> 
   let pageInfo: string | null = null;
   let pages = 0;
   do {
-    const params = new URLSearchParams({ limit: "250", fields: "id,title,handle,vendor,status,product_type,body_html,images,variants,published_at,created_at,options" });
+    const params = new URLSearchParams({ limit: "250", fields: "id,title,handle,vendor,status,product_type,body_html,images,variants,published_at,created_at,options,tags" });
     if (pageInfo) params.set("page_info", pageInfo);
     const res = await fetchWithRetry(`${base}/products.json?${params}`, token);
     if (!res.ok) throw new Error(`Shopify products fetch failed: ${res.status}`);

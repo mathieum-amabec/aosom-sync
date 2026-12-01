@@ -20,10 +20,19 @@ export interface PinterestRssTheme {
 
 const pt = (it: FeedItem) => it.productType ?? "";
 
-/** ≥ 20 % below its crossed price (Liquidation collection = compare_at > price). */
+/** ≥ 20 % below its crossed price. */
 export function isBigMarkdown(it: FeedItem): boolean {
   const ca = it.compareAtPrice ?? 0;
   return ca > 0 && it.price > 0 && it.price <= ca * 0.8;
+}
+
+/**
+ * Liquidation feed = the products the Liquidation collection shows: the deal tags (deal-tags.ts). Since most of the
+ * catalogue now has a crossed price (Aosom regular price, compare-at.ts), a crossed price alone is no longer a deal.
+ * Items built without tag information fall back to the old big-markdown rule.
+ */
+export function isLiquidationItem(it: FeedItem): boolean {
+  return it.dealTagged === undefined ? isBigMarkdown(it) : it.dealTagged;
 }
 
 export const PINTEREST_RSS_THEMES: PinterestRssTheme[] = [
@@ -31,7 +40,7 @@ export const PINTEREST_RSS_THEMES: PinterestRssTheme[] = [
     key: "liquidation",
     title: "Ameublo Direct — Liquidation",
     description: "Meubles et articles de maison à prix réduit.",
-    match: isBigMarkdown,
+    match: isLiquidationItem,
   },
   {
     key: "maison",
