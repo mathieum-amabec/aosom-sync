@@ -42,6 +42,8 @@ export interface ProductFields {
   price: string | null;
   /** Live first-variant compare-at price as a string, or null when not on sale. */
   compareAtPrice: string | null;
+  /** Carries a deal tag (`liquidation` / `aubaine-semaine`, deal-tags.ts): a REAL deal, allowed a red % badge. */
+  dealTagged: boolean;
 }
 
 const TTL_MS = 5 * 60 * 1000;
@@ -124,6 +126,7 @@ const EMPTY_FIELDS = (): ProductFields => ({
   status: null,
   price: null,
   compareAtPrice: null,
+  dealTagged: false,
 });
 
 function computeFields(
@@ -154,6 +157,7 @@ function computeFields(
     status: typeof product?.status === "string" ? product.status : null,
     price: product?.variants?.[0]?.price ?? null,
     compareAtPrice: product?.variants?.[0]?.compare_at_price ?? null,
+    dealTagged: tags.includes("liquidation") || tags.includes("aubaine-semaine"),
   };
 }
 

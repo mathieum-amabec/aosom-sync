@@ -19,7 +19,8 @@
  * Both levels exclude out-of-stock products: the scorer never scores them, and
  * this layer additionally drops anything no longer `active` on Shopify.
  */
-import { getTopTrendScores, getTrendScoresComputedAt } from "@/lib/database";
+import { getSetting, getTopTrendScores, getTrendScoresComputedAt } from "@/lib/database";
+import { DEAL_TAGS_MODE_KEY } from "@/lib/deal-tags";
 import { resolveProductFields } from "@/lib/selectors/shopify-product";
 import { discountPct } from "@/lib/slideshow/validate";
 import { shopifyFetch } from "@/lib/shopify-client";
@@ -87,6 +88,12 @@ async function resolveTitleEn(shopifyProductId: string, fallback: string): Promi
 export async function getTrendingProductCards(count = PRODUCT_CARD_COUNT): Promise<TrendingProductCard[]> {
   const ranked = await getTopTrendScores("product", count + 10);
   const cards: TrendingProductCard[] = [];
+  // Once deal tags are live, most products carry an Aosom/competitor "Prix régulier": the % badge is then reserved for
+  // a REAL deal (deal-tags.ts). Before that (mode off/dry) every >= 10 % crossed price keeps its badge as before.
+  const dealOnly = await Promise.resolve()
+    .then(() => getSetting(DEAL_TAGS_MODE_KEY))
+    .then((m) => m === "live")
+    .catch(() => false);
 
   for (const row of ranked) {
     if (cards.length >= count) break;
@@ -108,7 +115,9 @@ export async function getTrendingProductCards(count = PRODUCT_CARD_COUNT): Promi
     // Live Shopify compare-at, put through the store's canonical ≥10% gate — the
     // strikethrough must never appear for a smaller rabais.
     const rawCompareAt = fields.compareAtPrice == null ? NaN : Number(fields.compareAtPrice);
-    const pct = discountPct(price, Number.isFinite(rawCompareAt) ? rawCompareAt : undefined);
+    const realPct = discountPct(price, Number.isFinite(rawCompareAt) ? rawCompareAt : undefined);
+    // The struck "Prix régulier" stays for any >= 10 % crossed price; the % badge only for a real deal once live.
+    const pct = dealOnly && !fields.dealTagged ? null : realPct;
     const titleEn = await resolveTitleEn(shopifyProductId, titleFr);
 
     cards.push({
@@ -117,7 +126,7 @@ export async function getTrendingProductCards(count = PRODUCT_CARD_COUNT): Promi
       titleEn,
       handle,
       price,
-      compareAtPrice: pct == null ? null : rawCompareAt,
+      compareAtPrice: realPct == null ? null : rawCompareAt,
       discountPct: pct ?? null,
       currency: "CAD",
       // pos-1 is the clean lifestyle photo when one exists (rule inverted in
