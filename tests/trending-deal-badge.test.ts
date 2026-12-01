@@ -29,9 +29,10 @@ describe("trending carousel % badge", () => {
     const cards = await getTrendingProductCards(2);
     expect(cards.map((c) => c.discountPct)).toEqual([30, 30]);
   });
-  it("once live, only a deal-tagged product keeps the badge and the crossed price", async () => {
+  it("once live, only a deal-tagged product keeps the % badge", async () => {
     store.deal_tags_mode = "live";
     const cards = await getTrendingProductCards(2);
-    expect(cards.map((c) => [c.sku, c.discountPct, c.compareAtPrice])).toEqual([["SKU-DEAL", 30, 100], ["SKU-REF", null, null]]);
+    // the grey struck reference stays; only the % badge is reserved for the deal
+    expect(cards.map((c) => [c.sku, c.discountPct, c.compareAtPrice])).toEqual([["SKU-DEAL", 30, 100], ["SKU-REF", null, 100]]);
   });
 });

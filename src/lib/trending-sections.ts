@@ -115,7 +115,9 @@ export async function getTrendingProductCards(count = PRODUCT_CARD_COUNT): Promi
     // Live Shopify compare-at, put through the store's canonical ≥10% gate — the
     // strikethrough must never appear for a smaller rabais.
     const rawCompareAt = fields.compareAtPrice == null ? NaN : Number(fields.compareAtPrice);
-    const pct = dealOnly && !fields.dealTagged ? null : discountPct(price, Number.isFinite(rawCompareAt) ? rawCompareAt : undefined);
+    const realPct = discountPct(price, Number.isFinite(rawCompareAt) ? rawCompareAt : undefined);
+    // The struck "Prix régulier" stays for any >= 10 % crossed price; the % badge only for a real deal once live.
+    const pct = dealOnly && !fields.dealTagged ? null : realPct;
     const titleEn = await resolveTitleEn(shopifyProductId, titleFr);
 
     cards.push({
@@ -124,7 +126,7 @@ export async function getTrendingProductCards(count = PRODUCT_CARD_COUNT): Promi
       titleEn,
       handle,
       price,
-      compareAtPrice: pct == null ? null : rawCompareAt,
+      compareAtPrice: realPct == null ? null : rawCompareAt,
       discountPct: pct ?? null,
       currency: "CAD",
       // pos-1 is the clean lifestyle photo when one exists (rule inverted in
