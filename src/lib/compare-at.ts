@@ -112,6 +112,49 @@ export interface PriceSource {
   dbPrice: number;
   steps: PriceStep[];
   firstSeenAt: number | null;
+  /** Reference prices observed outside our own history (table `compare_at_references`), kept forever. */
+  external?: ExternalReference[];
+}
+
+/**
+ * EXTERNAL REFERENCE PRICES (Mat, 2026-12-01, on his lawyer's advice): as a dropshipper we may show as the crossed
+ * price the supplier's regular price (aosom.ca, source A) and, failing that, the crossed price of another store selling
+ * the same SKU (source C). Each observation is stored with its date and URL as proof and is NEVER expired or lowered by
+ * the sync: once the higher price is taken it stays, and it comes back by itself if a price writer replaced it.
+ */
+export type ExternalReferenceSource = "aosom_regular" | "competitor";
+export interface ExternalReference {
+  source: ExternalReferenceSource;
+  price: number;
+  /** Epoch seconds the price was observed. */
+  observedAt: number;
+}
+/**
+ * A competitor's crossed price is only used when it implies at most this discount on OUR price (their anchors were
+ * seen 22-52 % above Aosom's own crossed price), and never above Aosom's regular price when that one is known. An
+ * out-of-bounds competitor price is ignored, never trimmed: a crossed price must be a price really observed.
+ */
+export const MAX_COMPETITOR_DISCOUNT = 0.5;
+
+/**
+ * The external reference to show crossed out, or null: the highest Aosom regular price, or a competitor crossed price
+ * when it passes the guards above, whichever is higher — and only when the price is MIN_DISCOUNT or more below it.
+ */
+export function externalReferencePrice(currentPrice: number, refs: ExternalReference[] | undefined, opts: { minDiscount?: number } = {}): number | null {
+  const minDiscount = opts.minDiscount ?? SYNC.MIN_DISCOUNT_DISPLAY_PERCENT / 100;
+  if (!refs || refs.length === 0 || !Number.isFinite(currentPrice) || currentPrice <= 0) return null;
+  const valid = refs.filter((r) => Number.isFinite(r.price) && r.price > 0);
+  const aosom = valid.filter((r) => r.source === "aosom_regular").map((r) => r.price);
+  const aosomMax = aosom.length ? Math.max(...aosom) : null;
+  const comp = valid
+    .filter((r) => r.source === "competitor")
+    .map((r) => r.price)
+    .filter((p) => (p - currentPrice) / p <= MAX_COMPETITOR_DISCOUNT + 1e-9)
+    .filter((p) => aosomMax === null || p <= aosomMax + EPS);
+  const candidates = [...(aosomMax !== null ? [aosomMax] : []), ...comp];
+  if (candidates.length === 0) return null;
+  const ref = Math.max(...candidates);
+  return ref > currentPrice + EPS && (ref - currentPrice) / ref >= minDiscount - 1e-9 ? ref : null;
 }
 
 /** One change of OUR sell price (`sell_price_history`). `oldPrice` is null for the first one. */
@@ -168,8 +211,16 @@ export function planCompareAt(live: LiveVariant[], sources: Map<string, PriceSou
     const src = sources.get(v.sku);
     if (!src) { plan.noHistory++; continue; }
     if (Math.abs(v.price - src.dbPrice) > 0.01) { plan.skippedDrift++; continue; }
-    const desired = referencePrice(v.price, src.steps, src.firstSeenAt, nowS, opts);
+    const fromHistory = referencePrice(v.price, src.steps, src.firstSeenAt, nowS, opts);
+    const fromExternal = externalReferencePrice(v.price, src.external, { minDiscount });
+    const desired = fromHistory === null ? fromExternal : fromExternal === null ? fromHistory : Math.max(fromHistory, fromExternal);
     const hasValid = validCrossed(v.compareAtPrice, v.price, minDiscount);
+    // An external reference (A/C) is permanent: when the crossed price shown is LOWER than it (never set, or replaced by
+    // a price writer that put the last price back), raise it. A crossed price already higher is never lowered.
+    if (fromExternal !== null && desired !== null && (v.compareAtPrice === null || v.compareAtPrice < desired - EPS)) {
+      plan.changes.push({ sku: v.sku, variantId: v.variantId, action: "set", from: v.compareAtPrice, to: desired, price: v.price });
+      continue;
+    }
     if (desired === null) {
       // RULE (Mat, 2026-11-10): a crossed price already shown and still ABOVE the price is kept even when the discount
       // has fallen under MIN_DISCOUNT (e.g. after a price rise): "montrer qu'on a des rabais est toujours bon".

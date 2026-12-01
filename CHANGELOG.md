@@ -2,6 +2,18 @@
 
 All notable changes to Aosom Sync will be documented in this file.
 
+## [0.5.107.80] - 2026-12-01
+
+### Added
+
+- **External crossed-price references (A/C) that never expire** (`compare-at.ts`, new table `compare_at_references`,
+  `compare-at-references-db.ts`): on Mat's lawyer's advice the "Ancien prix" may also be the Aosom regular price seen on
+  aosom.ca (A) or, failing that, a competitor's crossed price for the same SKU (C). Each observation is stored append-only
+  with its date, URL and proof. The daily compare-at sync shows the highest of our own history and A/C, RAISES a lower
+  crossed price to it (including one a price writer replaced with the last price), never lowers a higher one, and only
+  hides it while our price is at or above the reference (it comes back by itself). Guards on C: ignored above A, and
+  ignored (never trimmed) when it implies more than 50 % off. No collector yet: nothing changes until rows are stored.
+
 ## [0.5.107.79] - 2026-11-30
 
 ### Added

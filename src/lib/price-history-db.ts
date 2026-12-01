@@ -4,6 +4,7 @@
  */
 import { ensureSchema } from "@/lib/database";
 import { displayedPriceSource, type PriceSource, type PriceStep, type SellStep } from "@/lib/compare-at";
+import { loadExternalReferences } from "@/lib/compare-at-references-db";
 
 /** Price steps and first-seen date for every product linked to Shopify. */
 export async function loadCompareAtSources(): Promise<Map<string, PriceSource>> {
@@ -56,7 +57,13 @@ export async function loadDisplayedPriceSources(): Promise<Map<string, PriceSour
     });
     steps.set(sku, list);
   }
+  // External references (A/C) are permanent: attached here, never filtered by the 90-day window (compare-at.ts).
+  const external = await loadExternalReferences();
   const out = new Map<string, PriceSource>();
-  for (const [sku, src] of base) out.set(sku, displayedPriceSource(src, sellPrice.get(sku) ?? null, steps.get(sku) ?? []));
+  for (const [sku, src] of base) {
+    const shown = displayedPriceSource(src, sellPrice.get(sku) ?? null, steps.get(sku) ?? []);
+    const refs = external.get(sku);
+    out.set(sku, refs && refs.length ? { ...shown, external: refs } : shown);
+  }
   return out;
 }
