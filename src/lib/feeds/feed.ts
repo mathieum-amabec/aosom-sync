@@ -323,8 +323,10 @@ export function buildPinterestFeed(items: FeedItem[], opts: { title: string; lin
 // photo style (lifestyle/studio), and g:sale_price when the item is discounted (g:price then
 // carries the regular/compare-at price).
 function metaXmlItemXml(it: FeedItem): string {
-  const onSale = it.compareAtPrice != null && it.compareAtPrice > it.price;
-  const regular = onSale ? (it.compareAtPrice as number) : it.price;
+  // Same >= 10 % rule as the storefront and the Google feed (saleSplit): a smaller crossed price is hidden on the site,
+  // so Meta must not advertise it as a sale either.
+  const { price: regular, salePrice } = saleSplit(it);
+  const onSale = salePrice != null;
   const g: string[] = [
     `<g:id>${escapeXml(it.id)}</g:id>`,
     `<title>${escapeXml(it.title)}</title>`,

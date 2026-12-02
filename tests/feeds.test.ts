@@ -967,6 +967,13 @@ describe("buildMetaXmlFeed", () => {
     expect(block).toContain("<g:price>129.99 CAD</g:price>");
     expect(block).not.toContain("<g:sale_price>");
   });
+  it("omits g:sale_price under 10 % (hidden on the storefront too) and keeps g:price = charged price", () => {
+    const base = items.find((i) => i.id === "UMB-1")!;
+    const small = { ...base, id: "SMALL-1", price: 153.88, compareAtPrice: 159.99 }; // 3.8 %
+    const block = buildMetaXmlFeed([small], { title: "Meta", link: "https://x", description: "d" }).split("<item>")[1];
+    expect(block).toContain("<g:price>153.88 CAD</g:price>");
+    expect(block).not.toContain("<g:sale_price>");
+  });
 });
 
 // ── Google Shopping excellence: sale price + variant attributes ────────────
