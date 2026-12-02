@@ -2,6 +2,14 @@
 
 All notable changes to Aosom Sync will be documented in this file.
 
+## [0.5.107.85] - 2026-12-01
+
+### Fixed
+
+- **compare-at sync timed out at 300 s** when it had a full batch to write (the A/C reference load: 300 writes at ~1 s
+  each plus the variant listing). `maxDuration` raised to 800 (Vercel Pro); a timed-out run had still applied ~270
+  idempotent writes.
+
 ## [0.5.107.84] - 2026-12-01
 
 ### Changed
