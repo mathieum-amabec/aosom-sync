@@ -2,6 +2,11 @@
 
 All notable changes to Aosom Sync will be documented in this file.
 
+## [0.5.107.87] - 2026-12-02
+
+### Fixed
+- Meta catalogue feed: `g:sale_price` only when the crossed price is at least 10 % above the price (same `saleSplit` rule as the storefront and the Google feed). 7 variants with a 3-9 % crossed price were advertised on Meta as a sale that the product page does not show.
+
 ## [0.5.107.86] - 2026-12-01
 
 ### Changed
