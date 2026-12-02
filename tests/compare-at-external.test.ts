@@ -9,7 +9,7 @@ import {
   type PriceStep,
 } from "@/lib/compare-at";
 import { isValidObservation } from "@/lib/compare-at-references-db";
-import { dropExternalCompareAt } from "@/lib/feeds/external-compare-at";
+import { applyMerchantCompareAt, MERCHANT_MIN_DAYS } from "@/lib/feeds/external-compare-at";
 import type { FeedItem } from "@/lib/feeds/feed";
 
 const NOW = Math.floor(Date.UTC(2026, 11, 1, 12, 0, 0) / 1000);
@@ -178,13 +178,46 @@ describe("isValidObservation", () => {
   });
 });
 
-describe("dropExternalCompareAt (Merchant Center feeds)", () => {
+describe("applyMerchantCompareAt (Google / Bing feeds)", () => {
   const item = (id: string, price: number, compareAtPrice: number | null) => ({ id, price, compareAtPrice }) as unknown as FeedItem;
-  it("removes a 'was' price that is a supplier/competitor reference, keeps our own, matches SKU case-insensitively", () => {
+  const ext = (m: Record<string, ExternalReference[]>) => new Map(Object.entries(m));
+  const own = (m: Record<string, PriceStep[]>) => new Map(Object.entries(m));
+  it("removes a supplier/competitor 'was' price when we never charged a qualifying higher price; keeps our own; SKU case-insensitive", () => {
     const items = [item("835-325v01bk", 168.88, 229.99), item("OWN", 50, 70), item("NONE", 10, null)];
-    const refs = new Map<string, ExternalReference[]>([["835-325V01BK", [A(229.99)]], ["OWN", [A(90)]]]);
-    expect(dropExternalCompareAt(items, refs)).toBe(1);
+    expect(applyMerchantCompareAt(items, ext({ "835-325V01BK": [A(229.99)], OWN: [A(90)] }), own({}), NOW)).toEqual({ replaced: 0, dropped: 1 });
     expect(items.map((i) => i.compareAtPrice)).toEqual([null, 70, null]);
+  });
+  it("replaces it by OUR own previous selling price held >= 14 days in the last 90 and >= 10 % above", () => {
+    const items = [item("S1", 100, 229.99)];
+    // we sold at 130 from 60 days ago to 20 days ago, then 100
+    const r = applyMerchantCompareAt(items, ext({ S1: [A(229.99)] }), own({ S1: [step(120, 130, 60), step(130, 100, 20)] }), NOW);
+    expect(r).toEqual({ replaced: 1, dropped: 0 });
+    expect(items[0].compareAtPrice).toBe(130);
+  });
+  it("never counts the unproven period before our first recorded change (no creation-date anchor)", () => {
+    const items = [item("S1", 100, 229.99)];
+    // only one step 130 -> 100 twenty days ago: the 130 period start is unknown, so it does not qualify
+    expect(applyMerchantCompareAt(items, ext({ S1: [A(229.99)] }), own({ S1: [step(130, 100, 20)] }), NOW)).toEqual({ replaced: 0, dropped: 1 });
+  });
+  it("is stricter than the storefront: an own price held only a few days does not qualify", () => {
+    expect(MERCHANT_MIN_DAYS).toBe(14);
+    const items = [item("S1", 100, 229.99)];
+    const r = applyMerchantCompareAt(items, ext({ S1: [A(229.99)] }), own({ S1: [step(100, 130, 7), step(130, 100, 2)] }), NOW);
+    expect(r).toEqual({ replaced: 0, dropped: 1 });
+    expect(items[0].compareAtPrice).toBeNull();
+  });
+  it("an own previous price under 10 % above is not used", () => {
+    const items = [item("S1", 100, 229.99)];
+    expect(applyMerchantCompareAt(items, ext({ S1: [A(229.99)] }), own({ S1: [step(110, 105, 60), step(105, 100, 30)] }), NOW).dropped).toBe(1);
+  });
+  it("when in doubt (external reference, no own history at all) the 'was' price is removed", () => {
+    const items = [item("NOHIST", 100, 150)];
+    expect(applyMerchantCompareAt(items, ext({ NOHIST: [C(150)] }), own({}), NOW)).toEqual({ replaced: 0, dropped: 1 });
+  });
+  it("a crossed price with no external reference (our own, Costway) is left alone", () => {
+    const items = [item("CW-1", 100, 150)];
+    expect(applyMerchantCompareAt(items, ext({}), own({}), NOW)).toEqual({ replaced: 0, dropped: 0 });
+    expect(items[0].compareAtPrice).toBe(150);
   });
 });
 

@@ -14,13 +14,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("@/lib/feeds/source", () => ({ getFeedItems: vi.fn() }));
-vi.mock("@/lib/database", () => ({ recordFeedSync: vi.fn() }));
+vi.mock("@/lib/database", () => ({ recordFeedSync: vi.fn(), ensureSchema: vi.fn(async () => ({ execute: async () => ({ rows: [] }) })) }));
 // Merchant Center routes strip supplier/competitor "was" prices; covered in compare-at-external.test.ts.
 vi.mock("@/lib/compare-at-references-db", () => ({ loadExternalReferences: vi.fn(async () => new Map()) }));
 vi.mock("@/lib/insights", () => ({ STOREFRONT_BASE_URL: "https://ameublodirect.ca", EN_STOREFRONT_BASE_URL: "https://furnishdirect.ca" }));
 
 import { getFeedItems } from "@/lib/feeds/source";
 import { recordFeedSync } from "@/lib/database";
+import { ensureSchema } from "@/lib/database";
 import { loadExternalReferences } from "@/lib/compare-at-references-db";
 
 import { GET as google } from "@/app/api/feeds/google/route";
@@ -75,6 +76,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(getFeedItems).mockResolvedValue([item()] as never);
   vi.mocked(recordFeedSync).mockResolvedValue(undefined as never);
+  vi.mocked(loadExternalReferences).mockResolvedValue(new Map());
+  vi.mocked(ensureSchema).mockResolvedValue({ execute: async () => ({ rows: [] }) } as never);
 });
 
 describe.each(ROUTES)("GET /api/feeds/%s", (label, handler, key, contentType) => {
