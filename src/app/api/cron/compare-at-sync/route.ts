@@ -12,7 +12,7 @@ import { defaultCompareAtDeps } from "@/lib/compare-at-db";
  * `compare_at_last_plan` and writes nothing to Shopify. Protected by CRON_SECRET (Bearer).
  */
 export const dynamic = "force-dynamic";
-export const maxDuration = 300;
+export const maxDuration = 800; // up to 300 writes at ~1 s each (600 ms spacing + request) + a ~30-page listing
 
 export async function GET(request: Request) {
   if (!verifyCronSecret(request.headers.get("authorization"))) {
