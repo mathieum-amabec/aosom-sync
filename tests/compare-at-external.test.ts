@@ -9,7 +9,7 @@ import {
   type PriceStep,
 } from "@/lib/compare-at";
 import { isValidObservation } from "@/lib/compare-at-references-db";
-import { dropExternalCompareAt } from "@/lib/feeds/external-compare-at";
+import { applyMerchantCompareAt, MERCHANT_MIN_DAYS } from "@/lib/feeds/external-compare-at";
 import type { FeedItem } from "@/lib/feeds/feed";
 
 const NOW = Math.floor(Date.UTC(2026, 11, 1, 12, 0, 0) / 1000);
@@ -178,13 +178,37 @@ describe("isValidObservation", () => {
   });
 });
 
-describe("dropExternalCompareAt (Merchant Center feeds)", () => {
+describe("applyMerchantCompareAt (Google / Bing feeds)", () => {
   const item = (id: string, price: number, compareAtPrice: number | null) => ({ id, price, compareAtPrice }) as unknown as FeedItem;
-  it("removes a 'was' price that is a supplier/competitor reference, keeps our own, matches SKU case-insensitively", () => {
+  it("removes a supplier/competitor 'was' price when we never charged a qualifying higher price; keeps our own; SKU case-insensitive", () => {
     const items = [item("835-325v01bk", 168.88, 229.99), item("OWN", 50, 70), item("NONE", 10, null)];
-    const refs = new Map<string, ExternalReference[]>([["835-325V01BK", [A(229.99)]], ["OWN", [A(90)]]]);
-    expect(dropExternalCompareAt(items, refs)).toBe(1);
+    const sources = new Map<string, PriceSource>([["835-325V01BK", src(168.88, [A(229.99)])], ["OWN", src(50, [A(90)])]]);
+    expect(applyMerchantCompareAt(items, sources, NOW)).toEqual({ replaced: 0, dropped: 1 });
     expect(items.map((i) => i.compareAtPrice)).toEqual([null, 70, null]);
+  });
+  it("replaces it by OUR own previous price held >= 14 days in the last 90 and >= 10 % above", () => {
+    const items = [item("S1", 100, 229.99)];
+    const sources = new Map<string, PriceSource>([["S1", src(100, [A(229.99)], [step(130, 100, 20)])]]);
+    expect(applyMerchantCompareAt(items, sources, NOW)).toEqual({ replaced: 1, dropped: 0 });
+    expect(items[0].compareAtPrice).toBe(130);
+  });
+  it("is stricter than the storefront: an own price held only a few days does not qualify", () => {
+    expect(MERCHANT_MIN_DAYS).toBe(14);
+    const items = [item("S1", 100, 229.99)];
+    // 100 for a long time, 130 for 5 days, back to 100 two days ago
+    const sources = new Map<string, PriceSource>([["S1", src(100, [A(229.99)], [step(100, 130, 7), step(130, 100, 2)])]]);
+    expect(applyMerchantCompareAt(items, sources, NOW)).toEqual({ replaced: 0, dropped: 1 });
+    expect(items[0].compareAtPrice).toBeNull();
+  });
+  it("an own previous price under 10 % above is not used", () => {
+    const items = [item("S1", 100, 229.99)];
+    const sources = new Map<string, PriceSource>([["S1", src(100, [A(229.99)], [step(105, 100, 30)])]]);
+    expect(applyMerchantCompareAt(items, sources, NOW).dropped).toBe(1);
+  });
+  it("items without a price-history source (Costway) are left alone", () => {
+    const items = [item("CW-1", 100, 150)];
+    expect(applyMerchantCompareAt(items, new Map(), NOW)).toEqual({ replaced: 0, dropped: 0 });
+    expect(items[0].compareAtPrice).toBe(150);
   });
 });
 
