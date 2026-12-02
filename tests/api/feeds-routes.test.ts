@@ -14,14 +14,15 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("@/lib/feeds/source", () => ({ getFeedItems: vi.fn() }));
-vi.mock("@/lib/database", () => ({ recordFeedSync: vi.fn() }));
+vi.mock("@/lib/database", () => ({ recordFeedSync: vi.fn(), ensureSchema: vi.fn(async () => ({ execute: async () => ({ rows: [] }) })) }));
 // Merchant Center routes strip supplier/competitor "was" prices; covered in compare-at-external.test.ts.
-vi.mock("@/lib/price-history-db", () => ({ loadDisplayedPriceSources: vi.fn(async () => new Map()) }));
+vi.mock("@/lib/compare-at-references-db", () => ({ loadExternalReferences: vi.fn(async () => new Map()) }));
 vi.mock("@/lib/insights", () => ({ STOREFRONT_BASE_URL: "https://ameublodirect.ca", EN_STOREFRONT_BASE_URL: "https://furnishdirect.ca" }));
 
 import { getFeedItems } from "@/lib/feeds/source";
 import { recordFeedSync } from "@/lib/database";
-import { loadDisplayedPriceSources } from "@/lib/price-history-db";
+import { ensureSchema } from "@/lib/database";
+import { loadExternalReferences } from "@/lib/compare-at-references-db";
 
 import { GET as google } from "@/app/api/feeds/google/route";
 import { GET as bing } from "@/app/api/feeds/bing/route";
@@ -75,7 +76,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(getFeedItems).mockResolvedValue([item()] as never);
   vi.mocked(recordFeedSync).mockResolvedValue(undefined as never);
-  vi.mocked(loadDisplayedPriceSources).mockResolvedValue(new Map());
+  vi.mocked(loadExternalReferences).mockResolvedValue(new Map());
+  vi.mocked(ensureSchema).mockResolvedValue({ execute: async () => ({ rows: [] }) } as never);
 });
 
 describe.each(ROUTES)("GET /api/feeds/%s", (label, handler, key, contentType) => {
@@ -145,7 +147,7 @@ describe("Merchant Center feeds drop a supplier/competitor was price (2026-12-01
   const onSale = () => [item({ id: "SKU-1", price: 99.99, compareAtPrice: 149.99 })];
   it.each([["google", google], ["google-en", googleEn], ["bing", bing]] as const)("%s: no sale_price when the crossed price is an A/C reference", async (_l, handler) => {
     vi.mocked(getFeedItems).mockResolvedValue(onSale() as never);
-    vi.mocked(loadDisplayedPriceSources).mockResolvedValue(new Map([["SKU-1", { dbPrice: 99.99, steps: [], firstSeenAt: null, external: [{ source: "aosom_regular", price: 149.99, observedAt: 1_796_000_000 }] }]]) as never);
+    vi.mocked(loadExternalReferences).mockResolvedValue(new Map([["SKU-1", [{ source: "aosom_regular", price: 149.99, observedAt: 1_796_000_000 }]]]) as never);
     const xml = await (await handler()).text();
     expect(xml).not.toContain("149.99");
   });
@@ -156,7 +158,7 @@ describe("Merchant Center feeds drop a supplier/competitor was price (2026-12-01
   });
   it("google: a reference read failure answers 500 (Merchant Center keeps its previous copy)", async () => {
     vi.mocked(getFeedItems).mockResolvedValue(onSale() as never);
-    vi.mocked(loadDisplayedPriceSources).mockRejectedValue(new Error("turso down"));
+    vi.mocked(loadExternalReferences).mockRejectedValue(new Error("turso down"));
     const res = await google();
     expect(res.status).toBe(500);
   });

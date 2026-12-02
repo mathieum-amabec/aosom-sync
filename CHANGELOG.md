@@ -8,7 +8,8 @@ All notable changes to Aosom Sync will be documented in this file.
 
 - **Google / Bing feeds: our own previous price instead of nothing** (`feeds/external-compare-at.ts`): when the crossed price
   shown is an Aosom/competitor reference (A/C), the Merchant Center feed now sends OUR own previous price as the regular
-  price if we really charged it for >= 14 days within the last 90 and it is >= 10 % above today (stricter than the
+  price if we really charged it (own sell-price history only) for >= 14 days within the last 90 and it is >= 10 % above
+  today (stricter than the
   storefront`s 1-day setting, to protect the Merchant Center account); otherwise no "was" price, as before. Prod dry run
   2026-12-01: +31 sale annotations (131 -> 140).
 
