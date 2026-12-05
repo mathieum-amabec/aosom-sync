@@ -77,7 +77,8 @@ export async function testConnection(brand: InstagramBrand = "ameublo"): Promise
  * file (2000×2000 progressive JPEG) succeeded on other days — consistent with an intermittent
  * WebP answer to Meta's fetcher (most likely cause; Meta does not say what it received). `format=pjpg` forces JPEG whatever the Accept header,
  * and returns the original bytes unchanged (same 152,476-byte 2000×2000 file). Note `format=jpg`
- * does NOT pin it (still WebP). Other hosts are left untouched.
+ * does NOT pin it (still WebP). Other hosts are left untouched. Pinning JPEG did not end the
+ * refusals: see `instagramImageCandidates`.
  */
 export function instagramSafeImageUrl(url: string): string {
   let u: URL;
@@ -90,6 +91,79 @@ export function instagramSafeImageUrl(url: string): string {
   if (u.searchParams.has("format")) u.searchParams.set("format", "pjpg");
   else u.searchParams.append("format", "pjpg");
   return u.toString();
+}
+
+/** Meta's `error_subcode` for "The media could not be fetched from this URI" (shown as "Only photo or video can be accepted"). */
+const MEDIA_NOT_FETCHED = 2207052;
+const IMAGE_RETRY_DELAY_MS = 2_000;
+/**
+ * New tries allowed for ONE post, all its photos together (about 25 s at most). Without a ceiling a 10-photo carousel
+ * could outlive the publisher's function: killed after Facebook had posted, the item would be claimed again and
+ * Facebook would post twice.
+ */
+const IMAGE_RETRIES_PER_POST = 8;
+/** This shop's files on Shopify's CDN; the storefront domain serves the same files under /cdn/shop/. */
+const SHOP_CDN_RE = /^https:\/\/cdn\.shopify\.com\/s\/files\/1\/0678\/1327\/7801\/(files|products)\//;
+
+/**
+ * The URLs to offer Instagram for one photo, in order.
+ *
+ * Meta's servers refuse to fetch a perfectly good Shopify image at random (measured 2026-12-05 with unpublished
+ * containers: 6 of 14 photos that had failed were refused again on cdn.shopify.com, 2 of 14 through the storefront
+ * domain, and URLs refused once went through minutes later). The refusal comes back within a second and tends to
+ * repeat on the very same URL right away, so each new try uses another spelling of the same picture. The resized
+ * spellings are last: Instagram shows at most 1440 px wide anyway.
+ */
+export function instagramImageCandidates(url: string): string[] {
+  const safe = instagramSafeImageUrl(url);
+  if (safe === url && !/[?&]format=pjpg(&|$)/.test(url)) return [url, url, url];
+  const store = safe.replace(SHOP_CDN_RE, "https://ameublodirect.ca/cdn/shop/$1/");
+  const width = (u: string, w: number) => {
+    const x = new URL(u);
+    x.searchParams.set("width", String(w));
+    return x.toString();
+  };
+  return [...new Set([safe, store, width(safe, 1440), width(store, 1440), width(store, 1080)])];
+}
+
+/**
+ * Create one image container, moving to the next spelling of the photo when Meta could not fetch it. Only that
+ * refusal is retried: nothing has been published at this step, and every other error is thrown at once.
+ */
+async function createImageContainer(opts: {
+  igUserId: string;
+  token: string;
+  label: string;
+  imageUrl: string;
+  extra: Record<string, unknown>;
+  what: string;
+  rateLimited: string;
+  noId: string;
+  /** Shared by every photo of the post. */
+  retries: { left: number };
+}): Promise<string> {
+  const { igUserId, token, label } = opts;
+  const candidates = instagramImageCandidates(opts.imageUrl);
+  for (let i = 0; ; i++) {
+    const res = await fetch(`${META.GRAPH_API_URL}/${igUserId}/media`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ image_url: candidates[i], ...opts.extra }),
+    });
+    if (res.status === 429) throw new Error(`${label}: ${opts.rateLimited}, retry later`);
+    const data = await res.json();
+    if (!data.error) {
+      if (!data.id) throw new Error(`${label}: ${opts.noId}`);
+      if (i > 0) console.log(`[PUBLISH] ${label} (${opts.what}): photo accepted on try ${i + 1}`);
+      return String(data.id);
+    }
+    const notFetched = data.error.error_subcode === MEDIA_NOT_FETCHED;
+    if (!notFetched || i >= candidates.length - 1 || opts.retries.left <= 0) {
+      throw new Error(`${label} (${opts.what}): ${data.error.message}${notFetched ? ` [photo not fetched, ${i + 1} tries]` : ""}`);
+    }
+    opts.retries.left--;
+    await new Promise((r) => setTimeout(r, IMAGE_RETRY_DELAY_MS));
+  }
 }
 
 /**
@@ -111,20 +185,11 @@ export async function publishPhoto(opts: {
   const caption = opts.caption.length > 2200 ? opts.caption.slice(0, 2197) + "..." : opts.caption;
 
   // Step 1: Create media container with the raw public image URL.
-  const createRes = await fetch(`${META.GRAPH_API_URL}/${igUserId}/media`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ image_url: instagramSafeImageUrl(opts.imageUrl), caption }),
+  const creationId = await createImageContainer({
+    igUserId, token, label, imageUrl: opts.imageUrl, extra: { caption },
+    what: "create", rateLimited: "Instagram rate limit", noId: "no creation_id returned",
+    retries: { left: IMAGE_RETRIES_PER_POST },
   });
-
-  if (createRes.status === 429) {
-    throw new Error(`${label}: Instagram rate limit, retry later`);
-  }
-
-  const createData = await createRes.json();
-  if (createData.error) throw new Error(`${label} (create): ${createData.error.message}`);
-  const creationId: string = createData.id;
-  if (!creationId) throw new Error(`${label}: no creation_id returned`);
 
   // Step 2: wait for Instagram to say the container is ready (it fetches the image itself), then publish. Publishing
   // right away is refused ("media not ready") whenever that fetch is slow, and that failure is intermittent.
@@ -201,18 +266,14 @@ export async function publishCarousel(opts: {
   // Step 1: create one child container per image (no caption on children), each with
   // the raw public image URL — Meta fetches it directly (no watermark/Blob hosting).
   const childIds: string[] = [];
+  const retries = { left: IMAGE_RETRIES_PER_POST };
   for (let i = 0; i < opts.imageUrls.length; i++) {
     if (i > 0) await new Promise((r) => setTimeout(r, CAROUSEL_UPLOAD_DELAY_MS));
-    const res = await fetch(`${META.GRAPH_API_URL}/${igUserId}/media`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ image_url: instagramSafeImageUrl(opts.imageUrls[i]), is_carousel_item: true }),
-    });
-    if (res.status === 429) throw new Error(`${label}: Instagram rate limit on carousel item ${i + 1}, retry later`);
-    const data = await res.json();
-    if (data.error) throw new Error(`${label} (carousel item ${i + 1}): ${data.error.message}`);
-    if (!data.id) throw new Error(`${label}: no creation_id for carousel item ${i + 1}`);
-    childIds.push(String(data.id));
+    childIds.push(await createImageContainer({
+      igUserId, token, label, imageUrl: opts.imageUrls[i], extra: { is_carousel_item: true },
+      what: `carousel item ${i + 1}`, rateLimited: `Instagram rate limit on carousel item ${i + 1}`,
+      noId: `no creation_id for carousel item ${i + 1}`, retries,
+    }));
   }
   // Every child must be ready before the parent can reference it.
   for (const id of childIds) await waitForContainerReady(id, token, label, IMAGE_POLL);

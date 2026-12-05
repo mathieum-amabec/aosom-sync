@@ -2,6 +2,24 @@
 
 All notable changes to Aosom Sync will be documented in this file.
 
+## [0.5.107.88] - 2026-12-05
+
+### Fixed
+
+- **Instagram photo posts refused at random** (`instagram-client.ts`): Meta fails to fetch a good Shopify image
+  (`error_subcode` 2207052, shown as "Only photo or video can be accepted as media type"); 32 of 118 Ameublo photo posts
+  since 10-19 lost their Instagram copy. Container creation now tries other spellings of the same photo (storefront
+  domain, then resized to 1440 / 1080 px), at most 8 new tries per post. Only that refusal is retried, never
+  `media_publish`. Measured with unpublished containers on 20 previously refused photos: all accepted (18 on the first
+  try, 2 on the second).
+
+### Added
+
+- **UTM tags on the storefront links of our customer emails** (`email/link-tags.ts`, applied in `buildEmail`):
+  `utm_source=courriel&utm_medium=email&utm_campaign=<flow>`, so email clicks stop counting as "direct". Existing query
+  strings are kept byte for byte; unsubscribe, app, third-party links and internal reports are untouched. The welcome
+  wheel treats `utm_medium=email` visitors as email visitors (no auto-open), as it already did for Klaviyo links.
+
 ## [0.5.107.87] - 2026-12-02
 
 ### Fixed

@@ -5,7 +5,7 @@ vi.mock("@/lib/config", () => ({
   META: { GRAPH_API_URL: "https://graph.facebook.com/v21.0" },
 }));
 
-import { publishReel, publishCarousel, publishPhoto, instagramSafeImageUrl } from "@/lib/instagram-client";
+import { publishReel, publishCarousel, publishPhoto, instagramSafeImageUrl, instagramImageCandidates } from "@/lib/instagram-client";
 
 describe("instagramSafeImageUrl (Shopify CDN serves WebP to WebP-accepting clients)", () => {
   it("pins cdn.shopify.com images to JPEG, keeping the version param", () => {
@@ -299,3 +299,92 @@ describe("publishCarousel (Instagram carousel, raw URLs)", () => {
     ).rejects.toThrow(/children invalid/);
   });
 });
+
+describe("photo Meta could not fetch (error_subcode 2207052)", () => {
+  const SHOP = "https://cdn.shopify.com/s/files/1/0678/1327/7801/files/a.jpg?v=1";
+  const notFetched = () => json({ error: { message: "Only photo or video can be accepted as media type.", code: 9004, error_subcode: 2207052 } }, 400);
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+  const offered = () => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith("/IG_123/media")).map((c) => JSON.parse(c[1].body).image_url).filter(Boolean);
+  /** Refuses the first `refusals` image containers, then accepts. */
+  const meta = (refusals: number) => {
+    let n = 0;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes("media_publish")) return Promise.resolve(json({ id: "media1" }));
+      if (url.endsWith("/IG_123/media")) {
+        const body = JSON.parse(String(init?.body));
+        if (body.image_url && n++ < refusals) return Promise.resolve(notFetched());
+        return Promise.resolve(json({ id: `c${n}` }));
+      }
+      return Promise.resolve(json({ status_code: "FINISHED" }));
+    });
+  };
+
+  it("offers other spellings of the same Shopify photo, the storefront domain second", () => {
+    expect(instagramImageCandidates(SHOP)).toEqual([
+      `${SHOP}&format=pjpg`,
+      "https://ameublodirect.ca/cdn/shop/files/a.jpg?v=1&format=pjpg",
+      `${SHOP}&format=pjpg&width=1440`,
+      "https://ameublodirect.ca/cdn/shop/files/a.jpg?v=1&format=pjpg&width=1440",
+      "https://ameublodirect.ca/cdn/shop/files/a.jpg?v=1&format=pjpg&width=1080",
+    ]);
+  });
+
+  it("never rewrites another shop's files to our domain", () => {
+    const other = instagramImageCandidates("https://cdn.shopify.com/s/files/1/9999/0000/0000/files/a.jpg");
+    expect(other.every((u) => u.startsWith("https://cdn.shopify.com/"))).toBe(true);
+  });
+
+  it("simply asks again for an image hosted elsewhere", () => {
+    const blob = "https://x.public.blob.vercel-storage.com/a.jpg";
+    expect(instagramImageCandidates(blob)).toEqual([blob, blob, blob]);
+  });
+
+  it("publishes once the storefront spelling is accepted", async () => {
+    meta(1);
+    const done = publishPhoto({ caption: "c", imageUrl: SHOP, brand: "ameublo" });
+    await vi.runAllTimersAsync();
+    await expect(done).resolves.toMatchObject({ id: "media1" });
+    expect(offered()).toEqual(instagramImageCandidates(SHOP).slice(0, 2));
+    expect(fetchMock.mock.calls.filter((c) => String(c[0]).includes("media_publish"))).toHaveLength(1);
+  });
+
+  it("gives up after every spelling, says how many, and publishes nothing", async () => {
+    meta(99);
+    const done = expect(publishPhoto({ caption: "c", imageUrl: SHOP, brand: "ameublo" })).rejects.toThrow(/\(create\): Only photo or video.*photo not fetched, 5 tries/);
+    await vi.runAllTimersAsync();
+    await done;
+    expect(offered()).toHaveLength(5);
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes("media_publish"))).toBe(false);
+  });
+
+  it("retries a carousel child the same way", async () => {
+    meta(1);
+    const done = publishCarousel({ caption: "c", imageUrls: [SHOP, SHOP.replace("a.jpg", "b.jpg")], brand: "ameublo" });
+    await vi.runAllTimersAsync();
+    await expect(done).resolves.toMatchObject({ id: "media1" });
+    expect(offered()).toHaveLength(3);
+  });
+
+  it("caps the new tries of one carousel, whatever its size", async () => {
+    // every photo is refused 4 times and accepted on its 5th spelling: the third one would need tries 9 to 12
+    let n = 0;
+    fetchMock.mockImplementation((url: string) => {
+      if (url.endsWith("/IG_123/media")) return Promise.resolve(++n % 5 === 0 ? json({ id: `c${n}` }) : notFetched());
+      return Promise.resolve(json({ status_code: "FINISHED" }));
+    });
+    const urls = Array.from({ length: 10 }, (_, i) => SHOP.replace("a.jpg", `p${i}.jpg`));
+    const done = expect(publishCarousel({ caption: "c", imageUrls: urls, brand: "ameublo" })).rejects.toThrow(/carousel item 3\).*photo not fetched, 1 tries/);
+    await vi.runAllTimersAsync();
+    await done;
+    expect(offered()).toHaveLength(11);
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes("media_publish"))).toBe(false);
+  });
+
+  it("does not retry any other refusal", async () => {
+    fetchMock.mockResolvedValue(json({ error: { message: "The aspect ratio is not supported", code: 36003, error_subcode: 2207009 } }, 400));
+    await expect(publishPhoto({ caption: "c", imageUrl: SHOP, brand: "ameublo" })).rejects.toThrow(/aspect ratio/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
