@@ -53,3 +53,34 @@ export function tagCaptionLinks(caption: string, p: UtmParams): string {
     return addUtm(url, p) + trail;
   });
 }
+
+/** Hosts a customer email may link to: our domains, plus the shop's myshopify address (it redirects with the query). */
+const MAIL_HOSTS = /^((www\.)?(ameublodirect|furnishdirect)\.ca|27u5y2-kp\.myshopify\.com)$/i;
+
+/**
+ * Append UTM tags to one storefront URL WITHOUT re-encoding what it already carries (a checkout recovery key or a
+ * `redirect=` path must reach Shopify byte for byte). Same rules as `addUtm`: only ours, an existing tag wins.
+ */
+export function appendUtm(rawUrl: string, p: Pick<UtmParams, "source" | "medium" | "campaign">): string {
+  let u: URL;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return rawUrl;
+  }
+  if (!MAIL_HOSTS.test(u.hostname) || u.searchParams.has("utm_source")) return rawUrl;
+  const at = rawUrl.indexOf("#");
+  const base = at < 0 ? rawUrl : rawUrl.slice(0, at);
+  const sep = !base.includes("?") ? "?" : /[?&]$/.test(base) ? "" : "&";
+  const tags = `utm_source=${clean(p.source)}&utm_medium=${clean(p.medium)}&utm_campaign=${clean(p.campaign)}`;
+  return `${base}${sep}${tags}${at < 0 ? "" : rawUrl.slice(at)}`;
+}
+
+/** Tag every storefront URL written out in a plain-text email body. */
+export function tagTextLinks(text: string, p: Pick<UtmParams, "source" | "medium" | "campaign">): string {
+  return text.replace(URL_RE, (match) => {
+    const trail = match.match(TRAILING_RE)?.[0] ?? "";
+    const url = trail ? match.slice(0, -trail.length) : match;
+    return appendUtm(url, p) + trail;
+  });
+}

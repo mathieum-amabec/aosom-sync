@@ -15,6 +15,7 @@
  */
 import { getPublicAppUrl } from "@/lib/config";
 import { renderLayout, type Locale } from "./layout";
+import { tagEmailLinks } from "./link-tags";
 import { sendViaResend, type ResendEmail, type ResendResult } from "./resend";
 import { emailKey, tokenSecret, unsubscribeUrl } from "./unsubscribe";
 
@@ -167,7 +168,8 @@ export const priorityOf = (msg: Pick<OutgoingEmail, "priority" | "kind">): Prior
 /** The exact email that would go out (also used for previews). */
 export function buildEmail(msg: OutgoingEmail, c: Pick<EngineConfig, "from" | "replyTo" | "mailingAddress" | "tokenSecret" | "baseUrl">): ResendEmail {
   const unsub = unsubscribeUrl(c.baseUrl, msg.to, c.tokenSecret);
-  const { html, text } = renderLayout({ locale: msg.locale, preheader: msg.preheader, bodyHtml: msg.bodyHtml, bodyText: msg.bodyText, mailingAddress: c.mailingAddress, unsubscribeUrl: unsub });
+  const body = tagEmailLinks(msg.flow, msg);
+  const { html, text } = renderLayout({ locale: msg.locale, preheader: msg.preheader, bodyHtml: body.bodyHtml, bodyText: body.bodyText, mailingAddress: c.mailingAddress, unsubscribeUrl: unsub });
   return {
     from: c.from,
     to: msg.to.trim(),
